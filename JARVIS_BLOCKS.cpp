@@ -1026,8 +1026,6 @@ private:
 // ============================================================================
 // BLOCK 014 — Centered half-screen desktop HUD layout
 // ============================================================================
-namespace jarvis {
-
 struct HudWindowRect {
     int x = 0;
     int y = 0;
@@ -1193,8 +1191,6 @@ private:
         return std::clamp(value, minimum, maximum);
     }
 };
-
-} // namespace jarvis
 
 // End of BLOCK 014 — Centered half-screen desktop HUD layout.
 
