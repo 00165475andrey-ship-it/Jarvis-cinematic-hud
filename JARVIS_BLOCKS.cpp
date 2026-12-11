@@ -214,8 +214,6 @@ private:
 
 #pragma comment(lib, "gdiplus.lib")
 
-namespace jarvis {
-
 class HudRenderer final {
 public:
     static void paint(HWND window) {
@@ -386,10 +384,7 @@ private:
     }
 };
 
-} // namespace jarvis
-
 // End of BLOCK 002 — renderer implementation.
-
 
 class Application final {
 public:
