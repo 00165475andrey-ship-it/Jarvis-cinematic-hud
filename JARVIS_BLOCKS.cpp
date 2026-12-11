@@ -2762,3 +2762,375 @@ public:
 // The UI can expand a branch by traversing the children stored on its node.
 // Keep the source snapshot alive when resolving returned node indices.
 // End of BLOCK 012 — Process hierarchy and tree view.
+
+// ============================================================================
+// BLOCK 013 — Unified per-process dashboard data
+// ============================================================================
+namespace jarvis {
+
+enum class ProcessDashboardSort {
+    Name,
+    ProcessId,
+    CpuDescending,
+    WorkingSetDescending,
+    PrivateBytesDescending,
+    ThreadCountDescending
+};
+
+struct ProcessDashboardRow {
+    DWORD processId = 0;
+    DWORD parentProcessId = 0;
+    DWORD threadCount = 0;
+    std::wstring executable;
+    std::wstring imagePath;
+    double cpuPercent = 0.0;
+    double normalizedCpuPercent = 0.0;
+    std::uint64_t workingSetBytes = 0;
+    std::uint64_t privateBytes = 0;
+    std::uint64_t peakWorkingSetBytes = 0;
+    std::size_t treeDepth = 0;
+    bool cpuAvailable = false;
+    bool memoryAvailable = false;
+    bool pathAvailable = false;
+    bool parentKnown = false;
+};
+
+struct ProcessDashboardSnapshot {
+    std::vector<ProcessDashboardRow> rows;
+    std::chrono::steady_clock::time_point createdAt{};
+    std::size_t processCount = 0;
+    std::size_t cpuReadableCount = 0;
+    std::size_t memoryReadableCount = 0;
+    std::size_t pathReadableCount = 0;
+    std::uint64_t totalWorkingSetBytes = 0;
+    std::uint64_t totalPrivateBytes = 0;
+    double combinedCpuPercent = 0.0;
+    bool processDataAvailable = false;
+    bool cpuDataAvailable = false;
+    bool memoryDataAvailable = false;
+    bool treeDataAvailable = false;
+    bool valid = false;
+};
+
+class ProcessDashboardBuilder final {
+public:
+    ProcessDashboardSnapshot build(
+        const ProcessSnapshot& processes,
+        const ProcessResourceSnapshot& resources,
+        const ProcessCpuSnapshot& cpu,
+        const ProcessTreeSnapshot& tree) const {
+        ProcessDashboardSnapshot result;
+        result.createdAt = std::chrono::steady_clock::now();
+        if (!processes.valid) return result;
+
+        std::map<DWORD, const ProcessResourceRecord*> resourceByPid;
+        std::map<DWORD, const ProcessCpuRecord*> cpuByPid;
+        std::map<DWORD, std::size_t> depthByPid;
+
+        if (resources.valid) {
+            for (const auto& item : resources.records) {
+                if (item.processId != 0)
+                    resourceByPid.emplace(item.processId, &item);
+            }
+        }
+        if (cpu.valid) {
+            for (const auto& item : cpu.records) {
+                if (item.processId != 0)
+                    cpuByPid.emplace(item.processId, &item);
+            }
+        }
+        if (tree.valid) {
+            for (const auto& node : tree.nodes) {
+                if (node.process.processId != 0)
+                    depthByPid.emplace(node.process.processId, node.depth);
+            }
+            result.treeDataAvailable = true;
+        }
+
+        result.rows.reserve(processes.processes.size());
+        for (const auto& process : processes.processes) {
+            if (process.processId == 0) continue;
+            ProcessDashboardRow row;
+            copyProcess(process, row);
+            attachResource(resourceByPid, row, result);
+            attachCpu(cpuByPid, row, result);
+            attachTree(depthByPid, row);
+            result.rows.push_back(std::move(row));
+        }
+
+        result.processCount = result.rows.size();
+        result.processDataAvailable = true;
+        result.cpuDataAvailable = cpu.valid;
+        result.memoryDataAvailable = resources.valid;
+        result.valid = true;
+        return result;
+    }
+
+private:
+    static void copyProcess(
+        const ProcessRecord& source, ProcessDashboardRow& target) {
+        target.processId = source.processId;
+        target.parentProcessId = source.parentProcessId;
+        target.threadCount = source.threadCount;
+        target.executable = source.executable;
+    }
+
+    static void attachResource(
+        const std::map<DWORD, const ProcessResourceRecord*>& index,
+        ProcessDashboardRow& row,
+        ProcessDashboardSnapshot& summary) {
+        const auto found = index.find(row.processId);
+        if (found == index.end()) return;
+        const auto& source = *found->second;
+        row.imagePath = source.imagePath;
+        row.workingSetBytes = source.workingSetBytes;
+        row.privateBytes = source.privateBytes;
+        row.peakWorkingSetBytes = source.peakWorkingSetBytes;
+        row.memoryAvailable = source.memoryAvailable;
+        row.pathAvailable = source.pathAvailable;
+        if (row.memoryAvailable) {
+            ++summary.memoryReadableCount;
+            summary.totalWorkingSetBytes += row.workingSetBytes;
+            summary.totalPrivateBytes += row.privateBytes;
+        }
+        if (row.pathAvailable) ++summary.pathReadableCount;
+    }
+
+    static void attachCpu(
+        const std::map<DWORD, const ProcessCpuRecord*>& index,
+        ProcessDashboardRow& row,
+        ProcessDashboardSnapshot& summary) {
+        const auto found = index.find(row.processId);
+        if (found == index.end()) return;
+        const auto& source = *found->second;
+        row.cpuPercent = source.totalCpuPercent;
+        row.normalizedCpuPercent = source.normalizedCpuPercent;
+        row.cpuAvailable = source.available;
+        if (row.cpuAvailable) {
+            ++summary.cpuReadableCount;
+            summary.combinedCpuPercent += row.cpuPercent;
+        }
+    }
+
+    static void attachTree(
+        const std::map<DWORD, std::size_t>& index,
+        ProcessDashboardRow& row) {
+        const auto found = index.find(row.processId);
+        if (found == index.end()) return;
+        row.treeDepth = found->second;
+        row.parentKnown = true;
+    }
+};
+
+class ProcessDashboardQuery final {
+public:
+    static std::vector<ProcessDashboardRow> search(
+        const ProcessDashboardSnapshot& source,
+        std::wstring_view query,
+        std::size_t limit = 128) {
+        std::vector<ProcessDashboardRow> result;
+        if (!source.valid || limit == 0) return result;
+        const auto needle = lower(query);
+        result.reserve(std::min(limit, source.rows.size()));
+        for (const auto& row : source.rows) {
+            if (!needle.empty() &&
+                !contains(lower(row.executable), needle) &&
+                !contains(lower(row.imagePath), needle) &&
+                !contains(std::to_wstring(row.processId), needle))
+                continue;
+            result.push_back(row);
+            if (result.size() >= limit) break;
+        }
+        return result;
+    }
+
+    static std::vector<ProcessDashboardRow> byPidRange(
+        const ProcessDashboardSnapshot& source,
+        DWORD minimum, DWORD maximum) {
+        std::vector<ProcessDashboardRow> result;
+        if (!source.valid || minimum > maximum) return result;
+        for (const auto& row : source.rows) {
+            if (row.processId >= minimum && row.processId <= maximum)
+                result.push_back(row);
+        }
+        return result;
+    }
+
+    static std::vector<ProcessDashboardRow> memoryReadable(
+        const ProcessDashboardSnapshot& source) {
+        std::vector<ProcessDashboardRow> result;
+        if (!source.valid) return result;
+        for (const auto& row : source.rows)
+            if (row.memoryAvailable) result.push_back(row);
+        return result;
+    }
+
+    static std::vector<ProcessDashboardRow> cpuReadable(
+        const ProcessDashboardSnapshot& source) {
+        std::vector<ProcessDashboardRow> result;
+        if (!source.valid) return result;
+        for (const auto& row : source.rows)
+            if (row.cpuAvailable) result.push_back(row);
+        return result;
+    }
+
+    static void sort(
+        std::vector<ProcessDashboardRow>& rows,
+        ProcessDashboardSort mode) {
+        const auto byName = [](const auto& a, const auto& b) {
+            const auto left = lower(a.executable);
+            const auto right = lower(b.executable);
+            if (left != right) return left < right;
+            return a.processId < b.processId;
+        };
+        switch (mode) {
+        case ProcessDashboardSort::Name:
+            std::stable_sort(rows.begin(), rows.end(), byName);
+            break;
+        case ProcessDashboardSort::ProcessId:
+            std::stable_sort(rows.begin(), rows.end(),
+                [](const auto& a, const auto& b) {
+                    return a.processId < b.processId;
+                });
+            break;
+        case ProcessDashboardSort::CpuDescending:
+            std::stable_sort(rows.begin(), rows.end(),
+                [](const auto& a, const auto& b) {
+                    if (a.cpuAvailable != b.cpuAvailable)
+                        return a.cpuAvailable > b.cpuAvailable;
+                    return a.cpuPercent > b.cpuPercent;
+                });
+            break;
+        case ProcessDashboardSort::WorkingSetDescending:
+            std::stable_sort(rows.begin(), rows.end(),
+                [](const auto& a, const auto& b) {
+                    if (a.memoryAvailable != b.memoryAvailable)
+                        return a.memoryAvailable > b.memoryAvailable;
+                    return a.workingSetBytes > b.workingSetBytes;
+                });
+            break;
+        case ProcessDashboardSort::PrivateBytesDescending:
+            std::stable_sort(rows.begin(), rows.end(),
+                [](const auto& a, const auto& b) {
+                    if (a.memoryAvailable != b.memoryAvailable)
+                        return a.memoryAvailable > b.memoryAvailable;
+                    return a.privateBytes > b.privateBytes;
+                });
+            break;
+        case ProcessDashboardSort::ThreadCountDescending:
+            std::stable_sort(rows.begin(), rows.end(),
+                [](const auto& a, const auto& b) {
+                    return a.threadCount > b.threadCount;
+                });
+            break;
+        }
+    }
+
+    static std::vector<ProcessDashboardRow> topCpu(
+        const ProcessDashboardSnapshot& source, std::size_t count = 8) {
+        auto result = cpuReadable(source);
+        sort(result, ProcessDashboardSort::CpuDescending);
+        trim(result, count);
+        return result;
+    }
+
+    static std::vector<ProcessDashboardRow> topMemory(
+        const ProcessDashboardSnapshot& source, std::size_t count = 8) {
+        auto result = memoryReadable(source);
+        sort(result, ProcessDashboardSort::WorkingSetDescending);
+        trim(result, count);
+        return result;
+    }
+
+private:
+    static void trim(
+        std::vector<ProcessDashboardRow>& rows, std::size_t count) {
+        if (rows.size() > count) rows.resize(count);
+    }
+
+    static std::wstring lower(std::wstring_view value) {
+        std::wstring result(value);
+        std::transform(result.begin(), result.end(), result.begin(),
+            [](wchar_t ch) {
+                return static_cast<wchar_t>(std::towlower(ch));
+            });
+        return result;
+    }
+
+    static bool contains(
+        const std::wstring& value, const std::wstring& needle) {
+        return value.find(needle) != std::wstring::npos;
+    }
+};
+
+class ProcessDashboardFormatter final {
+public:
+    static std::wstring memory(std::uint64_t bytes) {
+        constexpr double kib = 1024.0;
+        constexpr double mib = kib * 1024.0;
+        constexpr double gib = mib * 1024.0;
+        wchar_t buffer[64]{};
+        if (bytes >= static_cast<std::uint64_t>(gib)) {
+            swprintf_s(buffer, L"%.2f ГБ", bytes / gib);
+        } else if (bytes >= static_cast<std::uint64_t>(mib)) {
+            swprintf_s(buffer, L"%.1f МБ", bytes / mib);
+        } else if (bytes >= static_cast<std::uint64_t>(kib)) {
+            swprintf_s(buffer, L"%.0f КБ", bytes / kib);
+        } else {
+            swprintf_s(buffer, L"%llu Б",
+                static_cast<unsigned long long>(bytes));
+        }
+        return buffer;
+    }
+
+    static std::wstring cpu(const ProcessDashboardRow& row) {
+        if (!row.cpuAvailable) return L"Недоступно";
+        wchar_t buffer[48]{};
+        swprintf_s(buffer, L"%.1f%%", row.cpuPercent);
+        return buffer;
+    }
+
+    static std::wstring memoryUsage(const ProcessDashboardRow& row) {
+        if (!row.memoryAvailable) return L"Недоступно";
+        return memory(row.workingSetBytes);
+    }
+
+    static std::wstring title(const ProcessDashboardRow& row) {
+        const std::wstring name = row.executable.empty()
+            ? L"(неизвестный процесс)" : row.executable;
+        return name + L"  [" + std::to_wstring(row.processId) + L"]";
+    }
+
+    static std::wstring details(const ProcessDashboardRow& row) {
+        std::wstring result = title(row);
+        result += L" | CPU: " + cpu(row);
+        result += L" | RAM: " + memoryUsage(row);
+        result += L" | Потоки: " + std::to_wstring(row.threadCount);
+        if (row.parentKnown)
+            result += L" | Уровень дерева: " +
+                std::to_wstring(row.treeDepth);
+        return result;
+    }
+
+    static std::wstring summary(const ProcessDashboardSnapshot& data) {
+        if (!data.valid) return L"Данные процессов недоступны";
+        std::wstring result =
+            L"Процессов: " + std::to_wstring(data.processCount);
+        result += L" | CPU: " + std::to_wstring(data.cpuReadableCount);
+        result += L" | Память: " +
+            std::to_wstring(data.memoryReadableCount);
+        result += L" | Рабочий набор: " +
+            memory(data.totalWorkingSetBytes);
+        return result;
+    }
+
+    static bool fresh(
+        const ProcessDashboardSnapshot& data,
+        std::chrono::seconds age = std::chrono::seconds(10)) {
+        return data.valid &&
+            std::chrono::steady_clock::now() - data.createdAt <= age;
+    }
+};
+
+} // namespace jarvis
+// End of BLOCK 013 — Unified per-process dashboard data.
