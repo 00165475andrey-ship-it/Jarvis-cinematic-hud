@@ -569,6 +569,32 @@ public:
     }
 };
 
+// ============================================================================
+// BLOCK 015 — Proportional HUD canvas and safe-area scaling
+// ============================================================================
+struct HudCanvasTransform final {
+    static constexpr REAL designWidth = 1600.0f;
+    static constexpr REAL designHeight = 900.0f;
+
+    static Gdiplus::Matrix create(int clientWidth, int clientHeight) {
+        const REAL safeWidth = static_cast<REAL>(std::max(1, clientWidth));
+        const REAL safeHeight = static_cast<REAL>(std::max(1, clientHeight));
+        const REAL scale = std::min(
+            safeWidth / designWidth,
+            safeHeight / designHeight);
+        const REAL drawnWidth = designWidth * scale;
+        const REAL drawnHeight = designHeight * scale;
+        const REAL offsetX = (safeWidth - drawnWidth) * 0.5f;
+        const REAL offsetY = (safeHeight - drawnHeight) * 0.5f;
+
+        // A single uniform scale preserves circles, typography and card shapes.
+        return Gdiplus::Matrix(
+            scale, 0.0f, 0.0f, scale, offsetX, offsetY);
+    }
+};
+
+// End of BLOCK 015 — Proportional HUD canvas and safe-area scaling.
+
 class HudRenderer final {
 public:
     static void paint(HWND window, const TelemetrySnapshot& telemetry, const std::vector<GpuInfo>& gpus, const std::vector<TemperatureReading>& temperatures) {
@@ -817,9 +843,9 @@ private:
             return;
         }
 
-        const float scaleX = static_cast<float>(width) / 1600.0f;
-        const float scaleY = static_cast<float>(height) / 900.0f;
-        g.ScaleTransform(scaleX, scaleY);
+        const Gdiplus::Matrix canvasTransform =
+            HudCanvasTransform::create(width, height);
+        g.SetTransform(&canvasTransform);
 
         // Sidebar
         Gdiplus::SolidBrush sidebar(color(225, 3, 13, 26));
