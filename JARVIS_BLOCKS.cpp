@@ -315,6 +315,156 @@ static std::wstring formatRate(double rate) {
 }
 
 
+struct GpuInfo {
+    std::wstring name;
+    bool available=false;
+    double usagePercent=0.0;
+    bool vramAvailable=false;
+    uint64_t vramUsedBytes=0;
+    uint64_t vramTotalBytes=0;
+    std::wstring status;
+};
+
+class GpuMonitor final {
+    struct Adapter {
+        std::wstring name, luidTag;
+        uint64_t totalBytes=0;
+    };
+    struct CounterValue { std::wstring name; double value=0.0; };
+    struct Impl {
+        PDH_HQUERY query=nullptr;
+        PDH_HCOUNTER engine=nullptr, memory=nullptr;
+        std::vector<Adapter> adapters;
+        ~Impl(){ if(query) PdhCloseQuery(query); }
+    };
+public:
+    GpuMonitor()=default;
+    ~GpuMonitor()=default;
+    GpuMonitor(const GpuMonitor&)=delete;
+    GpuMonitor& operator=(const GpuMonitor&)=delete;
+
+    bool Init() {
+        IDXGIFactory1* factory=nullptr;
+        if(SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1),
+             reinterpret_cast<void**>(&factory))) && factory) {
+            for(UINT i=0;;++i) {
+                IDXGIAdapter1* adapter=nullptr;
+                if(FAILED(factory->EnumAdapters1(i,&adapter))||!adapter) break;
+                DXGI_ADAPTER_DESC1 d{};
+                if(SUCCEEDED(adapter->GetDesc1(&d)) && !(d.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)) {
+                    Adapter a;
+                    a.name=d.Description;
+                    a.totalBytes=static_cast<uint64_t>(d.DedicatedVideoMemory);
+                    wchar_t tag[64]{};
+                    swprintf_s(tag,L"luid_0x%08lx_0x%08lx_phys_",
+                        static_cast<unsigned long>(d.AdapterLuid.HighPart),
+                        static_cast<unsigned long>(d.AdapterLuid.LowPart));
+                    a.luidTag=tag;
+                    std::transform(a.luidTag.begin(),a.luidTag.end(),a.luidTag.begin(),
+                        [](wchar_t c){return static_cast<wchar_t>(std::towlower(c));});
+                    impl_.adapters.push_back(std::move(a));
+                }
+                adapter->Release();
+            }
+            factory->Release();
+        }
+        const bool opened=PdhOpenQueryW(nullptr,0,&impl_.query)==ERROR_SUCCESS;
+        if(opened) {
+            if(PdhAddEnglishCounterW(impl_.query,L"\\GPU Engine(*)\\Utilization Percentage",0,&impl_.engine)!=ERROR_SUCCESS)
+                impl_.engine=nullptr;
+            if(PdhAddEnglishCounterW(impl_.query,L"\\GPU Adapter Memory(*)\\Dedicated Usage",0,&impl_.memory)!=ERROR_SUCCESS)
+                impl_.memory=nullptr;
+            PdhCollectQueryData(impl_.query);
+        }
+        std::vector<GpuInfo> initial;
+        for(const auto& a:impl_.adapters) {
+            GpuInfo g; g.name=a.name; g.vramTotalBytes=a.totalBytes;
+            g.status=opened?L"Ожидание первого замера":L"Счётчики PDH недоступны";
+            initial.push_back(std::move(g));
+        }
+        { std::lock_guard<std::mutex> lock(mutex_); snapshot_=std::move(initial); }
+        return opened;
+    }
+
+    void Poll() {
+        if(!impl_.query) return;
+        const bool collected=PdhCollectQueryData(impl_.query)==ERROR_SUCCESS;
+        auto read=[](PDH_HCOUNTER counter) {
+            std::vector<CounterValue> out;
+            if(!counter) return out;
+            DWORD bytes=0,count=0;
+            PDH_STATUS st=PdhGetFormattedCounterArrayW(counter,PDH_FMT_DOUBLE,&bytes,&count,nullptr);
+            if(st!=PDH_MORE_DATA||!bytes) return out;
+            using Item=PDH_FMT_COUNTERVALUE_ITEM_W;
+            std::vector<Item> buffer((bytes+sizeof(Item)-1)/sizeof(Item));
+            st=PdhGetFormattedCounterArrayW(counter,PDH_FMT_DOUBLE,&bytes,&count,buffer.data());
+            if(st!=ERROR_SUCCESS) return out;
+            for(DWORD i=0;i<count;++i) {
+                if(buffer[i].FmtValue.CStatus!=PDH_CSTATUS_VALID_DATA &&
+                   buffer[i].FmtValue.CStatus!=PDH_CSTATUS_NEW_DATA) continue;
+                CounterValue v; v.name=buffer[i].szName?buffer[i].szName:L"";
+                std::transform(v.name.begin(),v.name.end(),v.name.begin(),
+                    [](wchar_t c){return static_cast<wchar_t>(std::towlower(c));});
+                v.value=buffer[i].FmtValue.doubleValue; out.push_back(std::move(v));
+            }
+            return out;
+        };
+        const auto engines=read(impl_.engine), memories=read(impl_.memory);
+        std::vector<GpuInfo> fresh;
+        for(const auto& a:impl_.adapters) {
+            GpuInfo g; g.name=a.name; g.vramTotalBytes=a.totalBytes;
+            std::map<std::wstring,double> engineTotals;
+            bool matchedEngine=false;
+            for(const auto& v:engines) {
+                if(v.name.find(a.luidTag)==std::wstring::npos) continue;
+                matchedEngine=true;
+                const auto p=v.name.find(L"engtype_");
+                const std::wstring type=p==std::wstring::npos?L"unknown":v.name.substr(p+8);
+                engineTotals[type]+=v.value;
+            }
+            if(!matchedEngine && impl_.adapters.size()==1) {
+                for(const auto& v:engines) {
+                    const auto p=v.name.find(L"engtype_");
+                    const std::wstring type=p==std::wstring::npos?L"unknown":v.name.substr(p+8);
+                    engineTotals[type]+=v.value;
+                }
+            }
+            if(collected && impl_.engine && !engineTotals.empty()) {
+                double top=0; for(const auto& e:engineTotals) top=std::max(top,e.second);
+                g.usagePercent=std::clamp(top,0.0,100.0); g.available=true;
+            } else {
+                g.status=!collected?L"Ошибка чтения PDH":(!impl_.engine?L"Счётчик GPU недоступен":L"Нет данных о загрузке GPU");
+            }
+            if(impl_.memory) {
+                double used=0; bool found=false;
+                for(const auto& v:memories) if(v.name.find(a.luidTag)!=std::wstring::npos) {used+=v.value;found=true;}
+                if(!found && impl_.adapters.size()==1) {
+                    for(const auto& v:memories) {used+=v.value;found=true;}
+                }
+                if(found) {g.vramUsedBytes=static_cast<uint64_t>(std::max(0.0,used));g.vramAvailable=true;}
+            }
+            fresh.push_back(std::move(g));
+        }
+        std::lock_guard<std::mutex> lock(mutex_); snapshot_=std::move(fresh);
+    }
+    std::vector<GpuInfo> Snapshot() const {
+        std::lock_guard<std::mutex> lock(mutex_); return snapshot_;
+    }
+private:
+    Impl impl_;
+    mutable std::mutex mutex_;
+    std::vector<GpuInfo> snapshot_;
+};
+
+static std::wstring formatGpuBytes(uint64_t bytes) {
+    wchar_t b[48]{};
+    const double mib=static_cast<double>(bytes)/1048576.0;
+    if(mib>=1024.0) swprintf_s(b,L"%.1f ГБ",mib/1024.0);
+    else swprintf_s(b,L"%.0f МБ",mib);
+    return b;
+}
+
+
 class HudRenderer final {
 public:
     static void paint(HWND window, const TelemetrySnapshot& telemetry, const std::vector<GpuInfo>& gpus) {
@@ -720,144 +870,6 @@ private:
 
 // End of BLOCK 002 — renderer implementation.
 
-
-struct GpuInfo {
-    std::wstring name;
-    bool available=false;
-    double usagePercent=0.0;
-    bool vramAvailable=false;
-    uint64_t vramUsedBytes=0;
-    uint64_t vramTotalBytes=0;
-    std::wstring status;
-};
-
-class GpuMonitor final {
-    struct Adapter {
-        std::wstring name, luidTag;
-        uint64_t totalBytes=0;
-    };
-    struct CounterValue { std::wstring name; double value=0.0; };
-    struct Impl {
-        PDH_HQUERY query=nullptr;
-        PDH_HCOUNTER engine=nullptr, memory=nullptr;
-        std::vector<Adapter> adapters;
-        ~Impl(){ if(query) PdhCloseQuery(query); }
-    };
-public:
-    GpuMonitor()=default;
-    ~GpuMonitor()=default;
-    GpuMonitor(const GpuMonitor&)=delete;
-    GpuMonitor& operator=(const GpuMonitor&)=delete;
-
-    bool Init() {
-        IDXGIFactory1* factory=nullptr;
-        if(SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1),
-             reinterpret_cast<void**>(&factory))) && factory) {
-            for(UINT i=0;;++i) {
-                IDXGIAdapter1* adapter=nullptr;
-                if(FAILED(factory->EnumAdapters1(i,&adapter))||!adapter) break;
-                DXGI_ADAPTER_DESC1 d{};
-                if(SUCCEEDED(adapter->GetDesc1(&d)) && !(d.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)) {
-                    Adapter a;
-                    a.name=d.Description;
-                    a.totalBytes=static_cast<uint64_t>(d.DedicatedVideoMemory);
-                    wchar_t tag[64]{};
-                    swprintf_s(tag,L"luid_0x%08lx_0x%08lx_phys_",
-                        static_cast<unsigned long>(d.AdapterLuid.HighPart),
-                        static_cast<unsigned long>(d.AdapterLuid.LowPart));
-                    a.luidTag=tag;
-                    std::transform(a.luidTag.begin(),a.luidTag.end(),a.luidTag.begin(),
-                        [](wchar_t c){return static_cast<wchar_t>(std::towlower(c));});
-                    impl_.adapters.push_back(std::move(a));
-                }
-                adapter->Release();
-            }
-            factory->Release();
-        }
-        const bool opened=PdhOpenQueryW(nullptr,0,&impl_.query)==ERROR_SUCCESS;
-        if(opened) {
-            if(PdhAddEnglishCounterW(impl_.query,L"\\GPU Engine(*)\\Utilization Percentage",0,&impl_.engine)!=ERROR_SUCCESS)
-                impl_.engine=nullptr;
-            if(PdhAddEnglishCounterW(impl_.query,L"\\GPU Adapter Memory(*)\\Dedicated Usage",0,&impl_.memory)!=ERROR_SUCCESS)
-                impl_.memory=nullptr;
-            PdhCollectQueryData(impl_.query);
-        }
-        std::vector<GpuInfo> initial;
-        for(const auto& a:impl_.adapters) {
-            GpuInfo g; g.name=a.name; g.vramTotalBytes=a.totalBytes;
-            g.status=opened?L"Ожидание первого замера":L"Счётчики PDH недоступны";
-            initial.push_back(std::move(g));
-        }
-        { std::lock_guard<std::mutex> lock(mutex_); snapshot_=std::move(initial); }
-        return opened;
-    }
-
-    void Poll() {
-        if(!impl_.query) return;
-        const bool collected=PdhCollectQueryData(impl_.query)==ERROR_SUCCESS;
-        auto read=[](PDH_HCOUNTER counter) {
-            std::vector<CounterValue> out;
-            if(!counter) return out;
-            DWORD bytes=0,count=0;
-            PDH_STATUS st=PdhGetFormattedCounterArrayW(counter,PDH_FMT_DOUBLE,&bytes,&count,nullptr);
-            if(st!=PDH_MORE_DATA||!bytes) return out;
-            using Item=PDH_FMT_COUNTERVALUE_ITEM_W;
-            std::vector<Item> buffer((bytes+sizeof(Item)-1)/sizeof(Item));
-            st=PdhGetFormattedCounterArrayW(counter,PDH_FMT_DOUBLE,&bytes,&count,buffer.data());
-            if(st!=ERROR_SUCCESS) return out;
-            for(DWORD i=0;i<count;++i) {
-                if(buffer[i].FmtValue.CStatus!=PDH_CSTATUS_VALID_DATA &&
-                   buffer[i].FmtValue.CStatus!=PDH_CSTATUS_NEW_DATA) continue;
-                CounterValue v; v.name=buffer[i].szName?buffer[i].szName:L"";
-                std::transform(v.name.begin(),v.name.end(),v.name.begin(),
-                    [](wchar_t c){return static_cast<wchar_t>(std::towlower(c));});
-                v.value=buffer[i].FmtValue.doubleValue; out.push_back(std::move(v));
-            }
-            return out;
-        };
-        const auto engines=read(impl_.engine), memories=read(impl_.memory);
-        std::vector<GpuInfo> fresh;
-        for(const auto& a:impl_.adapters) {
-            GpuInfo g; g.name=a.name; g.vramTotalBytes=a.totalBytes;
-            std::map<std::wstring,double> engineTotals;
-            for(const auto& v:engines) {
-                if(v.name.find(a.luidTag)==std::wstring::npos &&
-                   !(impl_.adapters.size()==1 && impl_.adapters.front().luidTag.empty())) continue;
-                const auto p=v.name.find(L"engtype_");
-                const std::wstring type=p==std::wstring::npos?L"unknown":v.name.substr(p+8);
-                engineTotals[type]+=v.value;
-            }
-            if(collected && impl_.engine && !engineTotals.empty()) {
-                double top=0; for(const auto& e:engineTotals) top=std::max(top,e.second);
-                g.usagePercent=std::clamp(top,0.0,100.0); g.available=true;
-            } else {
-                g.status=!collected?L"Ошибка чтения PDH":(!impl_.engine?L"Счётчик GPU недоступен":L"Нет данных о загрузке GPU");
-            }
-            if(impl_.memory) {
-                double used=0; bool found=false;
-                for(const auto& v:memories) if(v.name.find(a.luidTag)!=std::wstring::npos) {used+=v.value;found=true;}
-                if(found) {g.vramUsedBytes=static_cast<uint64_t>(std::max(0.0,used));g.vramAvailable=true;}
-            }
-            fresh.push_back(std::move(g));
-        }
-        std::lock_guard<std::mutex> lock(mutex_); snapshot_=std::move(fresh);
-    }
-    std::vector<GpuInfo> Snapshot() const {
-        std::lock_guard<std::mutex> lock(mutex_); return snapshot_;
-    }
-private:
-    Impl impl_;
-    mutable std::mutex mutex_;
-    std::vector<GpuInfo> snapshot_;
-};
-
-static std::wstring formatGpuBytes(uint64_t bytes) {
-    wchar_t b[48]{};
-    const double mib=static_cast<double>(bytes)/1048576.0;
-    if(mib>=1024.0) swprintf_s(b,L"%.1f ГБ",mib/1024.0);
-    else swprintf_s(b,L"%.0f МБ",mib);
-    return b;
-}
 
 class Application final {
 public:
