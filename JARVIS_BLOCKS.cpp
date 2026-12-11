@@ -1975,5 +1975,38 @@ public:
         return L"Мониторинг активен";
     }
 };
+class ProcessInsightsFilter final {
+public:
+    static std::vector<ProcessResourceRecord> readableOnly(
+        const std::vector<ProcessResourceRecord>& source) {
+        std::vector<ProcessResourceRecord> result;
+        for (const auto& item : source)
+            if (item.memoryAvailable) result.push_back(item);
+        return result;
+    }
+    static std::vector<ProcessResourceRecord> matchingPidRange(
+        const std::vector<ProcessResourceRecord>& source,
+        DWORD minimum, DWORD maximum) {
+        std::vector<ProcessResourceRecord> result;
+        if (minimum > maximum) return result;
+        for (const auto& item : source)
+            if (item.processId >= minimum &&
+                item.processId <= maximum) result.push_back(item);
+        return result;
+    }
+    static void sortByPrivateBytes(
+        std::vector<ProcessResourceRecord>& source) {
+        std::stable_sort(source.begin(), source.end(),
+            [](const auto& left, const auto& right) {
+                return left.privateBytes > right.privateBytes;
+            });
+    }
+    static std::size_t countReadable(
+        const std::vector<ProcessResourceRecord>& source) {
+        return static_cast<std::size_t>(std::count_if(
+            source.begin(), source.end(),
+            [](const auto& item) { return item.memoryAvailable; }));
+    }
+};
 } // namespace jarvis
 // End of BLOCK 009 — Process insights service.
