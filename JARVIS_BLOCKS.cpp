@@ -19,6 +19,8 @@
 #include <chrono>
 #include <algorithm>
 #include <cstdint>
+#include <iphlpapi.h>
+#include <netioapi.h>
 
 namespace jarvis {
 
@@ -213,10 +215,11 @@ private:
 // -----------------------------------------------------------------------------
 
 #pragma comment(lib, "gdiplus.lib")
+#pragma comment(lib, "iphlpapi.lib")
 
 class HudRenderer final {
 public:
-    static void paint(HWND window) {
+    static void paint(HWND window, const TelemetrySnapshot& telemetry) {
         PAINTSTRUCT paint{};
         HDC dc = BeginPaint(window, &paint);
 
@@ -232,7 +235,7 @@ public:
 
         drawBackground(graphics, width, height);
         drawGrid(graphics, width, height);
-        drawDashboard(graphics, width, height);
+        drawDashboard(graphics, width, height, telemetry);
 
         EndPaint(window, &paint);
     }
@@ -382,6 +385,97 @@ private:
     }
 
     // -------------------------------------------------------------------------
+
+// -----------------------------------------------------------------------------
+// BLOCK 004 — Real Windows telemetry
+// CPU: GetSystemTimes; RAM: GlobalMemoryStatusEx;
+// Disk C: GetDiskFreeSpaceExW; Network: GetIfTable2 counter deltas.
+// -----------------------------------------------------------------------------
+struct TelemetrySnapshot {
+    bool cpuAvailable=false; double cpuPercent=0.0;
+    bool memoryAvailable=false; uint64_t memoryUsedBytes=0, memoryTotalBytes=0;
+    bool diskAvailable=false; uint64_t diskFreeBytes=0, diskTotalBytes=0;
+    bool networkAvailable=false;
+    double receiveBytesPerSecond=0.0, sendBytesPerSecond=0.0;
+};
+
+class TelemetryMonitor final {
+public:
+    TelemetrySnapshot sample() {
+        TelemetrySnapshot out{};
+        sampleCpu(out); sampleMemory(out); sampleDisk(out); sampleNetwork(out);
+        return out;
+    }
+private:
+    static uint64_t ft(const FILETIME& v) {
+        ULARGE_INTEGER n{}; n.LowPart=v.dwLowDateTime; n.HighPart=v.dwHighDateTime;
+        return n.QuadPart;
+    }
+    void sampleCpu(TelemetrySnapshot& out) {
+        FILETIME idle{},kernel{},user{};
+        if(!GetSystemTimes(&idle,&kernel,&user)) return;
+        const uint64_t i=ft(idle), k=ft(kernel), u=ft(user);
+        if(cpuBase_) {
+            const uint64_t di=i-prevIdle_, total=(k-prevKernel_)+(u-prevUser_);
+            if(total>0 && di<=total) {
+                out.cpuPercent=100.0*static_cast<double>(total-di)/total;
+                out.cpuAvailable=true;
+            }
+        }
+        prevIdle_=i; prevKernel_=k; prevUser_=u; cpuBase_=true;
+    }
+    static void sampleMemory(TelemetrySnapshot& out) {
+        MEMORYSTATUSEX m{}; m.dwLength=sizeof(m);
+        if(!GlobalMemoryStatusEx(&m)||!m.ullTotalPhys) return;
+        out.memoryTotalBytes=m.ullTotalPhys;
+        out.memoryUsedBytes=m.ullTotalPhys-m.ullAvailPhys;
+        out.memoryAvailable=true;
+    }
+    static void sampleDisk(TelemetrySnapshot& out) {
+        ULARGE_INTEGER avail{},total{},free{};
+        if(!GetDiskFreeSpaceExW(L"C:\\",&avail,&total,&free)||!total.QuadPart) return;
+        out.diskTotalBytes=total.QuadPart; out.diskFreeBytes=free.QuadPart;
+        out.diskAvailable=true;
+    }
+    void sampleNetwork(TelemetrySnapshot& out) {
+        MIB_IF_TABLE2* table=nullptr;
+        if(GetIfTable2(&table)!=NO_ERROR||!table) return;
+        uint64_t rx=0,tx=0;
+        for(ULONG n=0;n<table->NumEntries;++n) {
+            const MIB_IF_ROW2& row=table->Table[n];
+            if(row.Type==IF_TYPE_SOFTWARE_LOOPBACK||row.OperStatus!=IfOperStatusUp) continue;
+            rx+=row.InOctets; tx+=row.OutOctets;
+        }
+        FreeMibTable(table);
+        const auto now=std::chrono::steady_clock::now();
+        if(netBase_) {
+            const double seconds=std::chrono::duration<double>(now-prevNetTime_).count();
+            if(seconds>0 && rx>=prevRx_ && tx>=prevTx_) {
+                out.receiveBytesPerSecond=static_cast<double>(rx-prevRx_)/seconds;
+                out.sendBytesPerSecond=static_cast<double>(tx-prevTx_)/seconds;
+                out.networkAvailable=true;
+            }
+        }
+        prevRx_=rx; prevTx_=tx; prevNetTime_=now; netBase_=true;
+    }
+    bool cpuBase_=false, netBase_=false;
+    uint64_t prevIdle_=0,prevKernel_=0,prevUser_=0,prevRx_=0,prevTx_=0;
+    std::chrono::steady_clock::time_point prevNetTime_{};
+};
+
+static std::wstring formatBytes(uint64_t bytes) {
+    wchar_t b[48]{}; const double mib=static_cast<double>(bytes)/1048576.0;
+    if(mib>=1024.0) swprintf_s(b,L"%.1f ГБ",mib/1024.0);
+    else swprintf_s(b,L"%.0f МБ",mib);
+    return b;
+}
+static std::wstring formatRate(double rate) {
+    wchar_t b[48]{}; const double kib=rate/1024.0;
+    if(kib>=1024.0) swprintf_s(b,L"%.1f МБ/с",kib/1024.0);
+    else swprintf_s(b,L"%.0f КБ/с",kib);
+    return b;
+}
+
     // BLOCK 003 — Full dashboard composition
     // A 16:9 desktop dashboard inspired by the supplied four-theme references.
     // Values that are not connected to telemetry are deliberately shown as "—".
@@ -447,7 +541,8 @@ private:
                  color(180, 90, 205, 220));
     }
 
-    static void drawDashboard(Gdiplus::Graphics& g, int width, int height) {
+    static void drawDashboard(Gdiplus::Graphics& g, int width, int height,
+                              const TelemetrySnapshot& telemetry) {
         if (width < 700 || height < 420) {
             drawHeader(g, width);
             drawReactor(g, width, height);
@@ -514,18 +609,26 @@ private:
         const float metricY = 105.0f;
         const float metricW = 205.0f;
         const float metricGap = 18.0f;
-        drawCard(g, metricX, metricY, metricW, 92,
-                 L"CPU", L"—", L"Загрузка процессора");
-        drawCard(g, metricX + (metricW + metricGap), metricY, metricW, 92,
-                 L"RAM", L"—", L"Оперативная память");
-        drawCard(g, metricX + 2 * (metricW + metricGap), metricY, metricW, 92,
-                 L"GPU", L"—", L"Загрузка видеокарты");
-        drawCard(g, metricX + 3 * (metricW + metricGap), metricY, metricW, 92,
-                 L"VRAM", L"—", L"Видеопамять");
-        drawCard(g, metricX + 4 * (metricW + metricGap), metricY, metricW, 92,
-                 L"DISK", L"—", L"Накопитель C:");
-        drawCard(g, metricX + 5 * (metricW + metricGap), metricY, metricW, 92,
-                 L"NETWORK", L"—", L"Приём / передача");
+        wchar_t cpu[32]=L"—", ram[32]=L"—", disk[32]=L"—";
+        if(telemetry.cpuAvailable) swprintf_s(cpu,L"%.0f%%",telemetry.cpuPercent);
+        if(telemetry.memoryAvailable) swprintf_s(ram,L"%.1f%%",
+            100.0*static_cast<double>(telemetry.memoryUsedBytes)/telemetry.memoryTotalBytes);
+        if(telemetry.diskAvailable) swprintf_s(disk,L"%.0f%%",
+            100.0*static_cast<double>(telemetry.diskTotalBytes-telemetry.diskFreeBytes)/telemetry.diskTotalBytes);
+        const std::wstring ramDetail=telemetry.memoryAvailable
+            ? formatBytes(telemetry.memoryUsedBytes)+L" / "+formatBytes(telemetry.memoryTotalBytes)
+            : L"Нет данных";
+        const std::wstring diskDetail=telemetry.diskAvailable
+            ? L"Свободно "+formatBytes(telemetry.diskFreeBytes) : L"Нет данных";
+        const std::wstring netDetail=telemetry.networkAvailable
+            ? L"↓ "+formatRate(telemetry.receiveBytesPerSecond)+L" ↑ "+formatRate(telemetry.sendBytesPerSecond)
+            : L"Ожидание замера";
+        drawCard(g,metricX,metricY,metricW,92,L"CPU",cpu,L"Загрузка процессора");
+        drawCard(g,metricX+metricW+metricGap,metricY,metricW,92,L"RAM",ram,ramDetail.c_str());
+        drawCard(g,metricX+2*(metricW+metricGap),metricY,metricW,92,L"GPU",L"—",L"GPU-модуль отдельно");
+        drawCard(g,metricX+3*(metricW+metricGap),metricY,metricW,92,L"VRAM",L"—",L"Нет данных GPU-модуля");
+        drawCard(g,metricX+4*(metricW+metricGap),metricY,metricW,92,L"DISK C:",disk,diskDetail.c_str());
+        drawCard(g,metricX+5*(metricW+metricGap),metricY,metricW,92,L"NETWORK",L"АКТИВНО",netDetail.c_str());
 
         // Reactor area and assistant status
         Gdiplus::SolidBrush reactorPanel(color(125, 3, 19, 34));
@@ -713,6 +816,8 @@ private:
         lastTick_ = now;
 
         modules_.updateAll(context_, elapsed);
+        telemetrySnapshot_ = telemetry_.sample();
+        if (context_.mainWindow) InvalidateRect(context_.mainWindow, nullptr, FALSE);
     }
 
     static LRESULT CALLBACK windowProcedure(
@@ -751,7 +856,7 @@ private:
             return 0;
 
         case WM_PAINT:
-            HudRenderer::paint(window);
+            HudRenderer::paint(window, telemetrySnapshot_);
             return 0;
 
         case WM_ERASEBKGND:
@@ -764,6 +869,8 @@ private:
 
     AppContext context_{};
     ModuleManager modules_;
+    TelemetryMonitor telemetry_;
+    TelemetrySnapshot telemetrySnapshot_{};
     std::unique_ptr<Config> config_;
     std::chrono::steady_clock::time_point lastTick_{};
 };
