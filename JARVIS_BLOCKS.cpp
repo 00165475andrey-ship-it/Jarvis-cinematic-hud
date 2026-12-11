@@ -31,6 +31,8 @@
 #include <condition_variable>
 #include <utility>
 #include <cwchar>
+#include <wbemidl.h>
+#include <oleauto.h>
 
 namespace jarvis {
 
@@ -228,6 +230,9 @@ private:
 #pragma comment(lib, "iphlpapi.lib")
 #pragma comment(lib, "pdh.lib")
 #pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "wbemuuid.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "oleaut32.lib")
 
 struct TelemetrySnapshot {
     bool cpuAvailable=false; double cpuPercent=0.0;
@@ -465,9 +470,105 @@ static std::wstring formatGpuBytes(uint64_t bytes) {
 }
 
 
+
+struct TemperatureReading {
+    std::wstring sensor;
+    double celsius = 0.0;
+};
+
+class TemperatureMonitor final {
+public:
+    std::vector<TemperatureReading> Sample() const {
+        std::vector<TemperatureReading> readings;
+        const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const bool mustUninitialize = SUCCEEDED(comResult);
+        if (FAILED(comResult) && comResult != RPC_E_CHANGED_MODE)
+            return readings;
+
+        IWbemLocator* locator = nullptr;
+        IWbemServices* services = nullptr;
+        IEnumWbemClassObject* enumerator = nullptr;
+
+        HRESULT hr = CoCreateInstance(CLSID_WbemLocator, nullptr,
+            CLSCTX_INPROC_SERVER, IID_IWbemLocator,
+            reinterpret_cast<void**>(&locator));
+
+        if (SUCCEEDED(hr)) {
+            BSTR nameSpace = SysAllocString(L"ROOT\\WMI");
+            hr = locator->ConnectServer(nameSpace, nullptr, nullptr, 0,
+                nullptr, nullptr, nullptr, &services);
+            SysFreeString(nameSpace);
+        }
+
+        if (SUCCEEDED(hr)) {
+            hr = CoSetProxyBlanket(services, RPC_C_AUTHN_WINNT,
+                RPC_C_AUTHZ_NONE, nullptr, RPC_C_AUTHN_LEVEL_CALL,
+                RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
+        }
+
+        if (SUCCEEDED(hr)) {
+            BSTR language = SysAllocString(L"WQL");
+            BSTR query = SysAllocString(
+                L"SELECT CurrentTemperature, InstanceName "
+                L"FROM MSAcpi_ThermalZoneTemperature");
+            hr = services->ExecQuery(language, query,
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                nullptr, &enumerator);
+            SysFreeString(language);
+            SysFreeString(query);
+        }
+
+        if (SUCCEEDED(hr) && enumerator) {
+            IWbemClassObject* object = nullptr;
+            ULONG returned = 0;
+            while (enumerator->Next(1000, 1, &object, &returned) == S_OK
+                   && returned != 0) {
+                VARIANT temperature;
+                VARIANT instance;
+                VariantInit(&temperature);
+                VariantInit(&instance);
+
+                const HRESULT valueResult = object->Get(
+                    L"CurrentTemperature", 0, &temperature, nullptr, nullptr);
+                object->Get(L"InstanceName", 0, &instance, nullptr, nullptr);
+
+                if (SUCCEEDED(valueResult) && temperature.vt == VT_I4) {
+                    const double celsius =
+                        static_cast<double>(temperature.lVal) / 10.0 - 273.15;
+                    if (celsius >= -20.0 && celsius <= 150.0) {
+                        TemperatureReading reading;
+                        reading.celsius = celsius;
+                        reading.sensor = L"ACPI thermal zone";
+                        if (instance.vt == VT_BSTR && instance.bstrVal) {
+                            reading.sensor = instance.bstrVal;
+                            const auto split = reading.sensor.find_last_of(L"\\_");
+                            if (split != std::wstring::npos &&
+                                split + 1 < reading.sensor.size())
+                                reading.sensor = reading.sensor.substr(split + 1);
+                        }
+                        readings.push_back(std::move(reading));
+                    }
+                }
+
+                VariantClear(&temperature);
+                VariantClear(&instance);
+                object->Release();
+                object = nullptr;
+                if (readings.size() >= 8) break;
+            }
+        }
+
+        if (enumerator) enumerator->Release();
+        if (services) services->Release();
+        if (locator) locator->Release();
+        if (mustUninitialize) CoUninitialize();
+        return readings;
+    }
+};
+
 class HudRenderer final {
 public:
-    static void paint(HWND window, const TelemetrySnapshot& telemetry, const std::vector<GpuInfo>& gpus) {
+    static void paint(HWND window, const TelemetrySnapshot& telemetry, const std::vector<GpuInfo>& gpus, const std::vector<TemperatureReading>& temperatures) {
         PAINTSTRUCT paint{};
         HDC dc = BeginPaint(window, &paint);
 
@@ -483,7 +584,7 @@ public:
 
         drawBackground(graphics, width, height);
         drawGrid(graphics, width, height);
-        drawDashboard(graphics, width, height, telemetry, gpus);
+        drawDashboard(graphics, width, height, telemetry, gpus, temperatures);
 
         EndPaint(window, &paint);
     }
@@ -705,7 +806,7 @@ private:
     }
 
     static void drawDashboard(Gdiplus::Graphics& g, int width, int height,
-                              const TelemetrySnapshot& telemetry, const std::vector<GpuInfo>& gpus) {
+                              const TelemetrySnapshot& telemetry, const std::vector<GpuInfo>& gpus, const std::vector<TemperatureReading>& temperatures) {
         if (width < 700 || height < 420) {
             drawHeader(g, width);
             drawReactor(g, width, height);
@@ -880,6 +981,25 @@ private:
                     240, 670.0f + static_cast<float>(visibleGpuCount) * 34.0f,
                     8, color(135, 105, 150, 175));
         }
+
+        drawText(g, L"ТЕМПЕРАТУРНЫЕ ДАТЧИКИ ACPI", 240, 805, 10,
+                 color(215, 145, 205, 230), true);
+        if (temperatures.empty()) {
+            drawText(g, L"Данные недоступны: датчики ACPI не предоставлены системой",
+                     240, 832, 9, color(145, 110, 150, 175));
+        } else {
+            const std::size_t count =
+                std::min<std::size_t>(temperatures.size(), 3);
+            for (std::size_t i = 0; i < count; ++i) {
+                wchar_t temperatureText[160]{};
+                swprintf_s(temperatureText, L"%ls: %.1f °C",
+                    temperatures[i].sensor.c_str(), temperatures[i].celsius);
+                drawText(g, temperatureText,
+                    240.0f + static_cast<float>(i) * 285.0f, 832, 9,
+                    color(190, 145, 220, 235));
+            }
+        }
+
         drawText(g, L"БЫСТРОЕ УПРАВЛЕНИЕ", 1120, 635, 11,
                  color(215, 145, 205, 230), true);
         drawText(g, L"Питание     Звук     Сеть     Яркость",
@@ -925,6 +1045,17 @@ public:
         context_.running = true;
         gpu_.Init();
         gpuWorkerStop_.store(false);
+        temperatureWorkerStop_.store(false);
+        temperatureWorker_ = std::thread([this]() {
+            while (!temperatureWorkerStop_.load()) {
+                temperatureSnapshot_ = temperature_.Sample();
+                if (context_.mainWindow)
+                    InvalidateRect(context_.mainWindow, nullptr, FALSE);
+                std::unique_lock<std::mutex> lock(temperatureWaitMutex_);
+                temperatureWait_.wait_for(lock, std::chrono::seconds(5),
+                    [this] { return temperatureWorkerStop_.load(); });
+            }
+        });
         gpuWorker_ = std::thread([this]() {
             while (!gpuWorkerStop_.load()) {
                 gpu_.Poll();
@@ -950,6 +1081,9 @@ public:
             Sleep(1);
         }
 
+        temperatureWorkerStop_.store(true);
+        temperatureWait_.notify_all();
+        if (temperatureWorker_.joinable()) temperatureWorker_.join();
         gpuWorkerStop_.store(true);
         gpuWait_.notify_all();
         if (gpuWorker_.joinable()) gpuWorker_.join();
@@ -1070,7 +1204,7 @@ private:
             return 0;
 
         case WM_PAINT:
-            HudRenderer::paint(window, telemetrySnapshot_, gpu_.Snapshot());
+            HudRenderer::paint(window, telemetrySnapshot_, gpu_.Snapshot(), temperatureSnapshot_);
             return 0;
 
         case WM_ERASEBKGND:
@@ -1086,6 +1220,12 @@ private:
     TelemetryMonitor telemetry_;
     TelemetrySnapshot telemetrySnapshot_{};
     GpuMonitor gpu_;
+    TemperatureMonitor temperature_;
+    std::vector<TemperatureReading> temperatureSnapshot_;
+    std::thread temperatureWorker_;
+    std::atomic<bool> temperatureWorkerStop_{false};
+    std::mutex temperatureWaitMutex_;
+    std::condition_variable temperatureWait_;
     std::thread gpuWorker_;
     std::atomic<bool> gpuWorkerStop_{false};
     std::mutex gpuWaitMutex_;
