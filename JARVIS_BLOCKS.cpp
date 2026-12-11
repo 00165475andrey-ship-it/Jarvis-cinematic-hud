@@ -816,8 +816,14 @@ private:
         lastTick_ = now;
 
         modules_.updateAll(context_, elapsed);
-        telemetrySnapshot_ = telemetry_.sample();
-        if (context_.mainWindow) InvalidateRect(context_.mainWindow, nullptr, FALSE);
+
+        // Hardware counters are sampled once per second, not on every UI-loop pass.
+        if (now - lastTelemetrySample_ >= std::chrono::seconds(1)) {
+            telemetrySnapshot_ = telemetry_.sample();
+            lastTelemetrySample_ = now;
+            if (context_.mainWindow)
+                InvalidateRect(context_.mainWindow, nullptr, FALSE);
+        }
     }
 
     static LRESULT CALLBACK windowProcedure(
@@ -871,6 +877,7 @@ private:
     ModuleManager modules_;
     TelemetryMonitor telemetry_;
     TelemetrySnapshot telemetrySnapshot_{};
+    std::chrono::steady_clock::time_point lastTelemetrySample_{};
     std::unique_ptr<Config> config_;
     std::chrono::steady_clock::time_point lastTick_{};
 };
