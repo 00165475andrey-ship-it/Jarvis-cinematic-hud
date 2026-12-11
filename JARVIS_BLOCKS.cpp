@@ -1414,56 +1414,46 @@ public:
     std::size_t threadCount() const {
         const auto current = snapshot();
         if (!current.valid) return 0;
-
         std::size_t total = 0;
         for (const auto& process : current.processes)
             total += process.threadCount;
         return total;
     }
-
     static std::wstring formatProcessId(DWORD processId) {
         wchar_t buffer[24]{};
         swprintf_s(buffer, L"%lu",
                    static_cast<unsigned long>(processId));
         return buffer;
     }
-
     static std::wstring formatThreadCount(DWORD threadCount) {
         wchar_t buffer[24]{};
         swprintf_s(buffer, L"%lu",
                    static_cast<unsigned long>(threadCount));
         return buffer;
     }
-
 private:
     void publish(ProcessSnapshot next) {
         std::scoped_lock lock(mutex_);
         current_ = std::move(next);
     }
-
     mutable std::mutex mutex_;
     ProcessSnapshot current_;
 };
-
 class ProcessCatalogWorker final {
 public:
     ProcessCatalogWorker() = default;
     ProcessCatalogWorker(const ProcessCatalogWorker&) = delete;
     ProcessCatalogWorker& operator=(const ProcessCatalogWorker&) = delete;
-
     ~ProcessCatalogWorker() {
         stop();
     }
-
     bool start(std::chrono::milliseconds interval =
                    std::chrono::seconds(3)) {
         if (worker_.joinable()) return false;
         if (interval < std::chrono::milliseconds(500))
             interval = std::chrono::milliseconds(500);
-
         interval_ = interval;
         stopping_.store(false);
-
         try {
             worker_ = std::thread([this] {
                 run();
@@ -1477,22 +1467,18 @@ public:
         }
         return true;
     }
-
     void stop() noexcept {
         stopping_.store(true);
         wake_.notify_all();
         if (worker_.joinable())
             worker_.join();
     }
-
     ProcessSnapshot snapshot() const {
         return catalog_.snapshot();
     }
-
     bool running() const noexcept {
         return worker_.joinable() && !stopping_.load();
     }
-
 private:
     void run() noexcept {
         while (!stopping_.load()) {
@@ -1507,14 +1493,12 @@ private:
                         LogLevel::Warning, message);
                 }
             }
-
             std::unique_lock<std::mutex> lock(waitMutex_);
             wake_.wait_for(lock, interval_, [this] {
                 return stopping_.load();
             });
         }
     }
-
     ProcessCatalog catalog_;
     std::thread worker_;
     std::atomic<bool> stopping_{true};
@@ -1522,7 +1506,5 @@ private:
     std::mutex waitMutex_;
     std::condition_variable wake_;
 };
-
 } // namespace jarvis
-
 // End of BLOCK 007 — Process catalog foundation.
