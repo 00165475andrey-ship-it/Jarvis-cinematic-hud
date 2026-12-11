@@ -572,24 +572,151 @@ public:
 // ============================================================================
 // BLOCK 015 — Proportional HUD canvas and safe-area scaling
 // ============================================================================
+struct HudCanvasMetrics final {
+    static constexpr REAL logicalWidth = 1600.0f;
+    static constexpr REAL logicalHeight = 900.0f;
+
+    REAL scale = 1.0f;
+    REAL offsetX = 0.0f;
+    REAL offsetY = 0.0f;
+    REAL clientWidth = logicalWidth;
+    REAL clientHeight = logicalHeight;
+
+    static HudCanvasMetrics calculate(int width, int height) {
+        HudCanvasMetrics result;
+        result.clientWidth = static_cast<REAL>(std::max(1, width));
+        result.clientHeight = static_cast<REAL>(std::max(1, height));
+        result.scale = std::min(
+            result.clientWidth / logicalWidth,
+            result.clientHeight / logicalHeight);
+        result.scale = std::max(0.01f, result.scale);
+
+        const REAL contentWidth = logicalWidth * result.scale;
+        const REAL contentHeight = logicalHeight * result.scale;
+        result.offsetX = (result.clientWidth - contentWidth) * 0.5f;
+        result.offsetY = (result.clientHeight - contentHeight) * 0.5f;
+        return result;
+    }
+
+    Gdiplus::PointF toClient(REAL x, REAL y) const noexcept {
+        return Gdiplus::PointF(
+            offsetX + x * scale,
+            offsetY + y * scale);
+    }
+
+    Gdiplus::PointF toLogical(REAL x, REAL y) const noexcept {
+        return Gdiplus::PointF(
+            (x - offsetX) / scale,
+            (y - offsetY) / scale);
+    }
+
+    Gdiplus::RectF toClient(const Gdiplus::RectF& rect) const noexcept {
+        const auto origin = toClient(rect.X, rect.Y);
+        return Gdiplus::RectF(
+            origin.X, origin.Y,
+            rect.Width * scale, rect.Height * scale);
+    }
+
+    Gdiplus::RectF toLogical(const Gdiplus::RectF& rect) const noexcept {
+        const auto origin = toLogical(rect.X, rect.Y);
+        return Gdiplus::RectF(
+            origin.X, origin.Y,
+            rect.Width / scale, rect.Height / scale);
+    }
+
+    REAL lengthToClient(REAL logicalLength) const noexcept {
+        return logicalLength * scale;
+    }
+
+    REAL lengthToLogical(REAL clientLength) const noexcept {
+        return clientLength / scale;
+    }
+
+    REAL clampFontSize(REAL logicalSize,
+                       REAL minimumPixels = 7.0f,
+                       REAL maximumPixels = 42.0f) const noexcept {
+        const REAL requested = logicalSize * scale;
+        return std::clamp(requested, minimumPixels, maximumPixels);
+    }
+
+    bool containsClientPoint(REAL x, REAL y) const noexcept {
+        return x >= offsetX && y >= offsetY &&
+            x < offsetX + logicalWidth * scale &&
+            y < offsetY + logicalHeight * scale;
+    }
+
+    bool containsLogicalPoint(REAL x, REAL y) const noexcept {
+        return x >= 0.0f && y >= 0.0f &&
+            x < logicalWidth && y < logicalHeight;
+    }
+
+    Gdiplus::RectF contentBounds() const noexcept {
+        return Gdiplus::RectF(
+            offsetX, offsetY,
+            logicalWidth * scale,
+            logicalHeight * scale);
+    }
+
+    Gdiplus::RectF clampLogicalRect(
+        const Gdiplus::RectF& input) const noexcept {
+        const REAL width = std::clamp(input.Width, 0.0f, logicalWidth);
+        const REAL height = std::clamp(input.Height, 0.0f, logicalHeight);
+        const REAL x = std::clamp(input.X, 0.0f, logicalWidth - width);
+        const REAL y = std::clamp(input.Y, 0.0f, logicalHeight - height);
+        return Gdiplus::RectF(x, y, width, height);
+    }
+
+    Gdiplus::RectF centeredLogicalRect(
+        REAL width, REAL height) const noexcept {
+        const REAL safeWidth = std::clamp(width, 0.0f, logicalWidth);
+        const REAL safeHeight = std::clamp(height, 0.0f, logicalHeight);
+        return Gdiplus::RectF(
+            (logicalWidth - safeWidth) * 0.5f,
+            (logicalHeight - safeHeight) * 0.5f,
+            safeWidth, safeHeight);
+    }
+
+    bool isUsable() const noexcept {
+        return scale > 0.0f &&
+            clientWidth > 0.0f && clientHeight > 0.0f;
+    }
+};
+
 struct HudCanvasTransform final {
     static constexpr REAL designWidth = 1600.0f;
     static constexpr REAL designHeight = 900.0f;
 
-    static Gdiplus::Matrix create(int clientWidth, int clientHeight) {
-        const REAL safeWidth = static_cast<REAL>(std::max(1, clientWidth));
-        const REAL safeHeight = static_cast<REAL>(std::max(1, clientHeight));
-        const REAL scale = std::min(
-            safeWidth / designWidth,
-            safeHeight / designHeight);
-        const REAL drawnWidth = designWidth * scale;
-        const REAL drawnHeight = designHeight * scale;
-        const REAL offsetX = (safeWidth - drawnWidth) * 0.5f;
-        const REAL offsetY = (safeHeight - drawnHeight) * 0.5f;
+    static HudCanvasMetrics metrics(int clientWidth, int clientHeight) {
+        return HudCanvasMetrics::calculate(clientWidth, clientHeight);
+    }
 
+    static Gdiplus::Matrix create(int clientWidth, int clientHeight) {
+        const HudCanvasMetrics layout =
+            metrics(clientWidth, clientHeight);
         // A single uniform scale preserves circles, typography and card shapes.
         return Gdiplus::Matrix(
-            scale, 0.0f, 0.0f, scale, offsetX, offsetY);
+            layout.scale, 0.0f, 0.0f, layout.scale,
+            layout.offsetX, layout.offsetY);
+    }
+
+    static Gdiplus::RectF safeBounds(
+        int clientWidth, int clientHeight) {
+        return metrics(clientWidth, clientHeight).contentBounds();
+    }
+
+    static Gdiplus::PointF clientToDesign(
+        int clientWidth, int clientHeight, REAL x, REAL y) {
+        return metrics(clientWidth, clientHeight).toLogical(x, y);
+    }
+
+    static Gdiplus::PointF designToClient(
+        int clientWidth, int clientHeight, REAL x, REAL y) {
+        return metrics(clientWidth, clientHeight).toClient(x, y);
+    }
+
+    static REAL scaledFont(
+        int clientWidth, int clientHeight, REAL logicalSize) {
+        return metrics(clientWidth, clientHeight).clampFontSize(logicalSize);
     }
 };
 
