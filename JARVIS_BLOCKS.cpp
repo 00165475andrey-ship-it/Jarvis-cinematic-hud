@@ -2472,7 +2472,6 @@ private:
 // The UI should read snapshot copies and render them independently.
 // This tracker complements the process catalog and resource samplers.
 } // namespace jarvis
-// End of BLOCK 011 — Process lifecycle tracking.
 
 // Search is case-insensitive and checks the executable name.
 // An empty search query returns the complete supplied event sequence.
@@ -2511,3 +2510,4 @@ private:
 // More frequent catalog refreshes reduce, but do not eliminate, that gap.
 // The tracker stores only the fields needed for an activity timeline.
 // Snapshot access returns a copy so UI code cannot mutate internal state.
+// End of BLOCK 011 — Process lifecycle tracking.
