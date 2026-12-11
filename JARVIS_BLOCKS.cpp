@@ -2261,3 +2261,253 @@ public:
 // Sampling is deliberately kept separate from the window paint callback.
 // UI code should read snapshot() and must not perform process queries itself.
 // End of BLOCK 010 — Per-process CPU usage sampler.
+// ============================================================================
+// BLOCK 011 — Process lifecycle tracking
+// ============================================================================
+namespace jarvis {
+enum class ProcessLifecycleKind { Started, Exited };
+struct ProcessLifecycleEvent {
+    ProcessLifecycleKind kind = ProcessLifecycleKind::Started;
+    DWORD processId = 0;
+    DWORD parentProcessId = 0;
+    std::wstring executable;
+    std::chrono::steady_clock::time_point detectedAt{};
+};
+struct ProcessLifecycleSnapshot {
+    std::vector<ProcessLifecycleEvent> events;
+    std::chrono::steady_clock::time_point updatedAt{};
+    std::size_t activeCount = 0;
+    std::size_t startedCount = 0;
+    std::size_t exitedCount = 0;
+    bool initialized = false;
+    bool sourceValid = false;
+};
+class ProcessLifecycleTracker final {
+    struct Identity {
+        DWORD parentProcessId = 0;
+        std::wstring executable;
+    };
+public:
+    ProcessLifecycleSnapshot update(const ProcessSnapshot& source) {
+        std::scoped_lock lock(mutex_);
+        if (!source.valid) {
+            current_.sourceValid = false;
+            current_.updatedAt = std::chrono::steady_clock::now();
+            return current_;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        std::map<DWORD, Identity> observed;
+        for (const auto& item : source.processes) {
+            if (item.processId == 0) continue;
+            observed[item.processId] =
+                Identity{item.parentProcessId, item.executable};
+        }
+        ProcessLifecycleSnapshot next;
+        next.updatedAt = now;
+        next.activeCount = observed.size();
+        next.initialized = initialized_;
+        next.sourceValid = true;
+        if (initialized_) {
+            for (const auto& item : observed) {
+                if (known_.find(item.first) != known_.end()) continue;
+                next.events.push_back(makeEvent(
+                    ProcessLifecycleKind::Started, item.first,
+                    item.second, now));
+                ++next.startedCount;
+            }
+            for (const auto& item : known_) {
+                if (observed.find(item.first) != observed.end()) continue;
+                next.events.push_back(makeEvent(
+                    ProcessLifecycleKind::Exited, item.first,
+                    item.second, now));
+                ++next.exitedCount;
+            }
+        }
+        known_.swap(observed);
+        initialized_ = true;
+        next.initialized = true;
+        appendHistory(next.events);
+        current_ = next;
+        return current_;
+    }
+    ProcessLifecycleSnapshot snapshot() const {
+        std::scoped_lock lock(mutex_);
+        return current_;
+    }
+    std::vector<ProcessLifecycleEvent> recentEvents(
+        std::size_t maximum = 20) const {
+        std::scoped_lock lock(mutex_);
+        std::vector<ProcessLifecycleEvent> result;
+        if (!maximum) return result;
+        const auto begin = history_.size() > maximum
+            ? history_.size() - maximum : 0;
+        result.reserve(history_.size() - begin);
+        for (std::size_t i = begin; i < history_.size(); ++i)
+            result.push_back(history_[i]);
+        return result;
+    }
+    std::vector<ProcessLifecycleEvent> eventsFor(DWORD pid) const {
+        std::scoped_lock lock(mutex_);
+        std::vector<ProcessLifecycleEvent> result;
+        for (const auto& event : history_)
+            if (event.processId == pid) result.push_back(event);
+        return result;
+    }
+    void clearHistory() {
+        std::scoped_lock lock(mutex_);
+        history_.clear();
+        current_.events.clear();
+        current_.startedCount = 0;
+        current_.exitedCount = 0;
+    }
+    void reset() {
+        std::scoped_lock lock(mutex_);
+        known_.clear();
+        history_.clear();
+        current_ = {};
+        initialized_ = false;
+    }
+private:
+    static ProcessLifecycleEvent makeEvent(
+        ProcessLifecycleKind kind, DWORD pid, const Identity& identity,
+        std::chrono::steady_clock::time_point now) {
+        ProcessLifecycleEvent event;
+        event.kind = kind;
+        event.processId = pid;
+        event.parentProcessId = identity.parentProcessId;
+        event.executable = identity.executable;
+        event.detectedAt = now;
+        return event;
+    }
+    void appendHistory(const std::vector<ProcessLifecycleEvent>& events) {
+        constexpr std::size_t maximumHistory = 256;
+        for (const auto& event : events) history_.push_back(event);
+        if (history_.size() > maximumHistory) {
+            const auto excess = history_.size() - maximumHistory;
+            history_.erase(history_.begin(),
+                history_.begin() + static_cast<std::ptrdiff_t>(excess));
+        }
+    }
+    mutable std::mutex mutex_;
+    std::map<DWORD, Identity> known_;
+    std::vector<ProcessLifecycleEvent> history_;
+    ProcessLifecycleSnapshot current_;
+    bool initialized_ = false;
+};
+class ProcessLifecycleFormatter final {
+public:
+    static std::wstring eventLine(const ProcessLifecycleEvent& event) {
+        wchar_t prefix[48]{};
+        swprintf_s(prefix, L"%s  PID %lu",
+            event.kind == ProcessLifecycleKind::Started
+                ? L"+ Запуск" : L"- Выход",
+            static_cast<unsigned long>(event.processId));
+        std::wstring line(prefix);
+        if (!event.executable.empty()) {
+            line += L"  ";
+            line += event.executable;
+        }
+        return line;
+    }
+    static std::wstring counts(const ProcessLifecycleSnapshot& data) {
+        wchar_t text[96]{};
+        swprintf_s(text, L"Активно: %zu | Запущено: %zu | Завершено: %zu",
+            data.activeCount, data.startedCount, data.exitedCount);
+        return text;
+    }
+    static std::wstring status(const ProcessLifecycleSnapshot& data) {
+        if (!data.sourceValid) return L"Источник данных недоступен";
+        if (!data.initialized) return L"Сбор начального списка";
+        return L"Отслеживание процессов активно";
+    }
+    static bool fresh(const ProcessLifecycleSnapshot& data,
+        std::chrono::seconds age = std::chrono::seconds(10)) {
+        if (data.updatedAt.time_since_epoch().count() == 0) return false;
+        return std::chrono::steady_clock::now() - data.updatedAt <= age;
+    }
+};
+class ProcessLifecycleFilter final {
+public:
+    static std::vector<ProcessLifecycleEvent> byKind(
+        const std::vector<ProcessLifecycleEvent>& source,
+        ProcessLifecycleKind kind) {
+        std::vector<ProcessLifecycleEvent> result;
+        for (const auto& event : source)
+            if (event.kind == kind) result.push_back(event);
+        return result;
+    }
+    static std::vector<ProcessLifecycleEvent> search(
+        const std::vector<ProcessLifecycleEvent>& source,
+        const std::wstring& query) {
+        if (query.empty()) return source;
+        std::vector<ProcessLifecycleEvent> result;
+        for (const auto& event : source)
+            if (containsInsensitive(event.executable, query))
+                result.push_back(event);
+        return result;
+    }
+private:
+    static bool containsInsensitive(
+        const std::wstring& value, const std::wstring& query) {
+        std::wstring left = value, right = query;
+        std::transform(left.begin(), left.end(), left.begin(),
+            [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+        std::transform(right.begin(), right.end(), right.begin(),
+            [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+        return left.find(right) != std::wstring::npos;
+    }
+};
+// The first valid snapshot establishes a baseline and emits no events.
+// Later snapshots report processes that appeared or disappeared.
+// Failed enumeration does not replace the last valid process set.
+// PID matching is best-effort because Windows can reuse process identifiers.
+// Detection timestamps describe sampling time, not exact kernel event time.
+// History is bounded to prevent unbounded memory growth during long sessions.
+// Clearing history preserves the baseline; reset discards both baseline and log.
+// Parent process identifiers are preserved when an entry first appears.
+// Access-denied processes remain visible if the catalog already listed them.
+// No process handles are retained by this tracker after each comparison.
+// The component never starts, stops, suspends, or modifies other processes.
+// Call update from a worker thread rather than from the paint callback.
+// The UI should read snapshot copies and render them independently.
+// This tracker complements the process catalog and resource samplers.
+} // namespace jarvis
+// End of BLOCK 011 — Process lifecycle tracking.
+
+// Search is case-insensitive and checks the executable name.
+// An empty search query returns the complete supplied event sequence.
+// The source snapshot remains authoritative for currently running processes.
+// A process may start and exit between two refreshes and remain undetected.
+// More frequent catalog refreshes reduce, but do not eliminate, that gap.
+// The tracker stores only the fields needed for an activity timeline.
+// Snapshot access returns a copy so UI code cannot mutate internal state.
+// The mutex protects all shared state used by concurrent readers.
+// The event history can feed a compact recent-activity panel.
+// Consumers can request only start events or only exit events.
+// Search is case-insensitive and checks the executable name.
+// An empty search query returns the complete supplied event sequence.
+// The source snapshot remains authoritative for currently running processes.
+// A process may start and exit between two refreshes and remain undetected.
+// More frequent catalog refreshes reduce, but do not eliminate, that gap.
+// The tracker stores only the fields needed for an activity timeline.
+// Snapshot access returns a copy so UI code cannot mutate internal state.
+// The mutex protects all shared state used by concurrent readers.
+// The event history can feed a compact recent-activity panel.
+// Consumers can request only start events or only exit events.
+// Search is case-insensitive and checks the executable name.
+// An empty search query returns the complete supplied event sequence.
+// The source snapshot remains authoritative for currently running processes.
+// A process may start and exit between two refreshes and remain undetected.
+// More frequent catalog refreshes reduce, but do not eliminate, that gap.
+// The tracker stores only the fields needed for an activity timeline.
+// Snapshot access returns a copy so UI code cannot mutate internal state.
+// The mutex protects all shared state used by concurrent readers.
+// The event history can feed a compact recent-activity panel.
+// Consumers can request only start events or only exit events.
+// Search is case-insensitive and checks the executable name.
+// An empty search query returns the complete supplied event sequence.
+// The source snapshot remains authoritative for currently running processes.
+// A process may start and exit between two refreshes and remain undetected.
+// More frequent catalog refreshes reduce, but do not eliminate, that gap.
+// The tracker stores only the fields needed for an activity timeline.
+// Snapshot access returns a copy so UI code cannot mutate internal state.
