@@ -33,6 +33,7 @@
 #include <cwchar>
 #include <wbemidl.h>
 #include <oleauto.h>
+#include <tlhelp32.h>
 
 namespace jarvis {
 
@@ -1257,3 +1258,271 @@ int WINAPI wWinMain(HINSTANCE instance,
     Gdiplus::GdiplusShutdown(gdiplusToken);
     return result;
 }
+
+
+// ============================================================================
+// BLOCK 007 — Process catalog foundation
+// This section is the next continuous source segment. It adds a safe,
+// read-only process inventory that later HUD panels can consume.
+// ============================================================================
+
+namespace jarvis {
+
+struct ProcessRecord {
+    DWORD processId = 0;
+    DWORD parentProcessId = 0;
+    DWORD threadCount = 0;
+    DWORD basePriority = 0;
+    std::wstring executable;
+};
+
+struct ProcessSnapshot {
+    std::vector<ProcessRecord> processes;
+    std::chrono::system_clock::time_point capturedAt{};
+    DWORD lastError = ERROR_SUCCESS;
+    bool valid = false;
+
+    std::size_t size() const noexcept {
+        return processes.size();
+    }
+
+    bool empty() const noexcept {
+        return processes.empty();
+    }
+};
+
+class ProcessCatalog final {
+public:
+    ProcessCatalog() = default;
+    ProcessCatalog(const ProcessCatalog&) = delete;
+    ProcessCatalog& operator=(const ProcessCatalog&) = delete;
+
+    bool refresh() {
+        ProcessSnapshot next;
+        next.capturedAt = std::chrono::system_clock::now();
+
+        HANDLE snapshot = CreateToolhelp32Snapshot(
+            TH32CS_SNAPPROCESS, 0);
+
+        if (snapshot == INVALID_HANDLE_VALUE) {
+            next.lastError = GetLastError();
+            publish(std::move(next));
+            return false;
+        }
+
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+
+        if (!Process32FirstW(snapshot, &entry)) {
+            next.lastError = GetLastError();
+            CloseHandle(snapshot);
+            publish(std::move(next));
+            return false;
+        }
+
+        do {
+            ProcessRecord record;
+            record.processId = entry.th32ProcessID;
+            record.parentProcessId = entry.th32ParentProcessID;
+            record.threadCount = entry.cntThreads;
+            record.basePriority =
+                static_cast<DWORD>(entry.pcPriClassBase);
+            record.executable = entry.szExeFile;
+            next.processes.push_back(std::move(record));
+
+            entry.dwSize = sizeof(entry);
+        } while (Process32NextW(snapshot, &entry));
+
+        const DWORD enumerationError = GetLastError();
+        CloseHandle(snapshot);
+
+        // ERROR_NO_MORE_FILES is the normal end of enumeration.
+        if (enumerationError != ERROR_NO_MORE_FILES &&
+            enumerationError != ERROR_SUCCESS) {
+            next.lastError = enumerationError;
+            publish(std::move(next));
+            return false;
+        }
+
+        std::sort(next.processes.begin(), next.processes.end(),
+            [](const ProcessRecord& left,
+               const ProcessRecord& right) {
+                if (left.executable != right.executable)
+                    return left.executable < right.executable;
+                return left.processId < right.processId;
+            });
+
+        next.valid = true;
+        publish(std::move(next));
+        return true;
+    }
+
+    ProcessSnapshot snapshot() const {
+        std::scoped_lock lock(mutex_);
+        return current_;
+    }
+
+    std::vector<ProcessRecord> findByName(
+        std::wstring_view query) const {
+        std::vector<ProcessRecord> result;
+        if (query.empty()) return result;
+
+        const auto current = snapshot();
+        if (!current.valid) return result;
+
+        std::wstring normalizedQuery(query);
+        for (auto& ch : normalizedQuery)
+            ch = static_cast<wchar_t>(std::towlower(ch));
+
+        for (const auto& process : current.processes) {
+            std::wstring normalizedName = process.executable;
+            for (auto& ch : normalizedName)
+                ch = static_cast<wchar_t>(std::towlower(ch));
+
+            if (normalizedName.find(normalizedQuery) !=
+                std::wstring::npos) {
+                result.push_back(process);
+            }
+        }
+        return result;
+    }
+
+    bool findById(DWORD processId,
+                  ProcessRecord& output) const {
+        const auto current = snapshot();
+        if (!current.valid) return false;
+
+        const auto found = std::find_if(
+            current.processes.begin(),
+            current.processes.end(),
+            [processId](const ProcessRecord& item) {
+                return item.processId == processId;
+            });
+
+        if (found == current.processes.end())
+            return false;
+
+        output = *found;
+        return true;
+    }
+
+    std::size_t processCount() const {
+        const auto current = snapshot();
+        return current.valid ? current.processes.size() : 0;
+    }
+
+    std::size_t threadCount() const {
+        const auto current = snapshot();
+        if (!current.valid) return 0;
+
+        std::size_t total = 0;
+        for (const auto& process : current.processes)
+            total += process.threadCount;
+        return total;
+    }
+
+    static std::wstring formatProcessId(DWORD processId) {
+        wchar_t buffer[24]{};
+        swprintf_s(buffer, L"%lu",
+                   static_cast<unsigned long>(processId));
+        return buffer;
+    }
+
+    static std::wstring formatThreadCount(DWORD threadCount) {
+        wchar_t buffer[24]{};
+        swprintf_s(buffer, L"%lu",
+                   static_cast<unsigned long>(threadCount));
+        return buffer;
+    }
+
+private:
+    void publish(ProcessSnapshot next) {
+        std::scoped_lock lock(mutex_);
+        current_ = std::move(next);
+    }
+
+    mutable std::mutex mutex_;
+    ProcessSnapshot current_;
+};
+
+class ProcessCatalogWorker final {
+public:
+    ProcessCatalogWorker() = default;
+    ProcessCatalogWorker(const ProcessCatalogWorker&) = delete;
+    ProcessCatalogWorker& operator=(const ProcessCatalogWorker&) = delete;
+
+    ~ProcessCatalogWorker() {
+        stop();
+    }
+
+    bool start(std::chrono::milliseconds interval =
+                   std::chrono::seconds(3)) {
+        if (worker_.joinable()) return false;
+        if (interval < std::chrono::milliseconds(500))
+            interval = std::chrono::milliseconds(500);
+
+        interval_ = interval;
+        stopping_.store(false);
+
+        try {
+            worker_ = std::thread([this] {
+                run();
+            });
+        } catch (...) {
+            stopping_.store(true);
+            Logger::instance().write(
+                LogLevel::Error,
+                L"Process catalog worker could not start.");
+            return false;
+        }
+        return true;
+    }
+
+    void stop() noexcept {
+        stopping_.store(true);
+        wake_.notify_all();
+        if (worker_.joinable())
+            worker_.join();
+    }
+
+    ProcessSnapshot snapshot() const {
+        return catalog_.snapshot();
+    }
+
+    bool running() const noexcept {
+        return worker_.joinable() && !stopping_.load();
+    }
+
+private:
+    void run() noexcept {
+        while (!stopping_.load()) {
+            if (!catalog_.refresh()) {
+                const auto failed = catalog_.snapshot();
+                if (failed.lastError != ERROR_SUCCESS) {
+                    wchar_t message[128]{};
+                    swprintf_s(message,
+                        L"Process enumeration failed. Win32 error: %lu",
+                        static_cast<unsigned long>(failed.lastError));
+                    Logger::instance().write(
+                        LogLevel::Warning, message);
+                }
+            }
+
+            std::unique_lock<std::mutex> lock(waitMutex_);
+            wake_.wait_for(lock, interval_, [this] {
+                return stopping_.load();
+            });
+        }
+    }
+
+    ProcessCatalog catalog_;
+    std::thread worker_;
+    std::atomic<bool> stopping_{true};
+    std::chrono::milliseconds interval_{3000};
+    std::mutex waitMutex_;
+    std::condition_variable wake_;
+};
+
+} // namespace jarvis
+
+// End of BLOCK 007 — Process catalog foundation.
