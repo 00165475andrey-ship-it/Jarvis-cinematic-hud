@@ -2511,3 +2511,254 @@ private:
 // The tracker stores only the fields needed for an activity timeline.
 // Snapshot access returns a copy so UI code cannot mutate internal state.
 // End of BLOCK 011 — Process lifecycle tracking.
+
+// ============================================================================
+// BLOCK 012 — Process hierarchy and tree view
+// ============================================================================
+namespace jarvis {
+struct ProcessTreeNode {
+    ProcessRecord process;
+    std::vector<std::size_t> children;
+    std::size_t depth = 0;
+    bool root = false;
+    bool orphan = false;
+};
+struct ProcessTreeSnapshot {
+    std::vector<ProcessTreeNode> nodes;
+    std::vector<std::size_t> roots;
+    std::chrono::steady_clock::time_point createdAt{};
+    std::size_t processCount = 0;
+    std::size_t rootCount = 0;
+    std::size_t orphanCount = 0;
+    bool valid = false;
+};
+class ProcessTreeBuilder final {
+public:
+    ProcessTreeSnapshot build(const ProcessSnapshot& source) const {
+        ProcessTreeSnapshot result;
+        result.createdAt = std::chrono::steady_clock::now();
+        if (!source.valid) return result;
+        result.nodes.reserve(source.processes.size());
+        std::map<DWORD, std::size_t> indexByPid;
+        for (const auto& process : source.processes) {
+            if (process.processId == 0) continue;
+            if (indexByPid.find(process.processId) != indexByPid.end())
+                continue;
+            ProcessTreeNode node;
+            node.process = process;
+            indexByPid.emplace(process.processId, result.nodes.size());
+            result.nodes.push_back(std::move(node));
+        }
+        std::vector<std::ptrdiff_t> parents(result.nodes.size(), -1);
+        for (std::size_t i = 0; i < result.nodes.size(); ++i) {
+            const DWORD pid = result.nodes[i].process.parentProcessId;
+            if (pid == 0 || pid == result.nodes[i].process.processId)
+                continue;
+            const auto parent = indexByPid.find(pid);
+            if (parent == indexByPid.end()) {
+                result.nodes[i].orphan = true;
+                continue;
+            }
+            parents[i] = static_cast<std::ptrdiff_t>(parent->second);
+        }
+        breakParentCycles(parents);
+        for (std::size_t i = 0; i < result.nodes.size(); ++i) {
+            if (parents[i] < 0) {
+                result.nodes[i].root = true;
+                result.roots.push_back(i);
+            } else {
+                result.nodes[static_cast<std::size_t>(parents[i])]
+                    .children.push_back(i);
+            }
+        }
+        for (const auto root : result.roots)
+            assignDepth(result.nodes, root, 0);
+        result.processCount = result.nodes.size();
+        result.rootCount = result.roots.size();
+        for (const auto& node : result.nodes)
+            if (node.orphan) ++result.orphanCount;
+        result.valid = true;
+        return result;
+    }
+private:
+    static void breakParentCycles(std::vector<std::ptrdiff_t>& parents) {
+        const std::size_t count = parents.size();
+        for (std::size_t start = 0; start < count; ++start) {
+            std::map<std::size_t, bool> visited;
+            std::ptrdiff_t cursor = static_cast<std::ptrdiff_t>(start);
+            while (cursor >= 0) {
+                const auto index = static_cast<std::size_t>(cursor);
+                if (index >= count) {
+                    parents[start] = -1;
+                    break;
+                }
+                if (visited.find(index) != visited.end()) {
+                    parents[start] = -1;
+                    break;
+                }
+                visited.emplace(index, true);
+                cursor = parents[index];
+            }
+        }
+    }
+    static void assignDepth(std::vector<ProcessTreeNode>& nodes,
+        std::size_t index, std::size_t depth) {
+        if (index >= nodes.size()) return;
+        nodes[index].depth = depth;
+        for (const auto child : nodes[index].children)
+            assignDepth(nodes, child, depth + 1);
+    }
+};
+class ProcessTreeQuery final {
+public:
+    static const ProcessTreeNode* findByPid(
+        const ProcessTreeSnapshot& tree, DWORD pid) {
+        for (const auto& node : tree.nodes)
+            if (node.process.processId == pid) return &node;
+        return nullptr;
+    }
+    static std::vector<std::size_t> flatten(
+        const ProcessTreeSnapshot& tree, std::size_t maxDepth = 64) {
+        std::vector<std::size_t> result;
+        if (!tree.valid) return result;
+        std::vector<bool> visited(tree.nodes.size(), false);
+        for (const auto root : tree.roots)
+            append(tree, root, 0, maxDepth, visited, result);
+        for (std::size_t i = 0; i < tree.nodes.size(); ++i)
+            if (!visited[i]) append(tree, i, 0, maxDepth, visited, result);
+        return result;
+    }
+    static std::vector<std::size_t> search(
+        const ProcessTreeSnapshot& tree, const std::wstring& query) {
+        std::vector<std::size_t> result;
+        if (!tree.valid) return result;
+        const auto needle = lower(query);
+        for (std::size_t i = 0; i < tree.nodes.size(); ++i) {
+            const auto name = lower(tree.nodes[i].process.executable);
+            if (needle.empty() || name.find(needle) != std::wstring::npos)
+                result.push_back(i);
+        }
+        return result;
+    }
+private:
+    static void append(const ProcessTreeSnapshot& tree, std::size_t index,
+        std::size_t depth, std::size_t maxDepth,
+        std::vector<bool>& visited, std::vector<std::size_t>& output) {
+        if (index >= tree.nodes.size() || visited[index] ||
+            depth > maxDepth) return;
+        visited[index] = true;
+        output.push_back(index);
+        for (const auto child : tree.nodes[index].children)
+            append(tree, child, depth + 1, maxDepth, visited, output);
+    }
+    static std::wstring lower(const std::wstring& value) {
+        std::wstring result = value;
+        std::transform(result.begin(), result.end(), result.begin(),
+            [](wchar_t ch) { return static_cast<wchar_t>(towlower(ch)); });
+        return result;
+    }
+};
+class ProcessTreeFormatter final {
+public:
+    static std::wstring label(const ProcessTreeNode& node) {
+        std::wstring result(node.depth * 2, L' ');
+        result += node.process.executable.empty()
+            ? L"(неизвестный процесс)" : node.process.executable;
+        result += L"  [" + std::to_wstring(node.process.processId) + L"]";
+        if (node.orphan) result += L"  (родитель не найден)";
+        return result;
+    }
+    static std::wstring summary(const ProcessTreeSnapshot& tree) {
+        if (!tree.valid) return L"Дерево процессов недоступно";
+        return L"Процессов: " + std::to_wstring(tree.processCount) +
+            L" | Корней: " + std::to_wstring(tree.rootCount) +
+            L" | Без родителя: " + std::to_wstring(tree.orphanCount);
+    }
+    static bool fresh(const ProcessTreeSnapshot& tree,
+        std::chrono::seconds age = std::chrono::seconds(10)) {
+        return tree.valid &&
+            std::chrono::steady_clock::now() - tree.createdAt <= age;
+    }
+};
+// A root is a process whose parent is absent from the current snapshot.
+// Orphan nodes retain their reported parent PID for diagnostic display.
+// Duplicate and zero process identifiers are ignored during construction.
+// Parent links are resolved only against this single source snapshot.
+// This avoids mixing records from different refresh cycles.
+// Cyclic parent references are detached before child lists are populated.
+// The depth-first query keeps a visited set as a second safety boundary.
+// The maximum depth prevents pathological trees from exhausting the UI stack.
+// Search returns node indices so callers can preserve the original hierarchy.
+// The builder does not open handles or read command-line arguments.
+// All source records are copied into the resulting snapshot.
+// The returned snapshot can be passed between worker and UI threads by value.
+// Build the tree after the process catalog has completed a valid refresh.
+// Do not rebuild it from inside a paint callback.
+// The process catalog remains authoritative for names and parent identifiers.
+// A missing parent does not imply that the parent process has crashed.
+// It may simply have exited before the catalog snapshot was collected.
+// Windows may also reuse process identifiers over time.
+// Treat this hierarchy as a diagnostic view, not a security boundary.
+// The UI can use roots for expandable groups and children for nested rows.
+// Flatten provides a depth-first ordering for a simple list control.
+// Search can highlight matching rows without deleting their parents.
+// Freshness is measured with a monotonic clock rather than wall time.
+// Invalid input returns an invalid snapshot instead of fabricated tree data.
+// The hierarchy component is independent of CPU, memory, and GPU sampling.
+// It performs no process control and changes no operating-system settings.
+// This block adds data preparation only; visual integration comes later.
+// The tree is rebuilt from snapshots rather than updated in place.
+// This keeps ownership simple and avoids stale child-index references.
+// Node indices remain valid for the lifetime of the returned snapshot.
+// Callers should discard indices when replacing the snapshot.
+// An empty but valid catalog produces a valid empty tree.
+// An invalid catalog preserves no fabricated process entries.
+// Root ordering follows the source catalog's enumeration order.
+// Child ordering also follows the source catalog's enumeration order.
+// A UI may sort copied child lists for presentation if desired.
+// Sorting presentation data should not mutate the source process catalog.
+// Process names are treated as display labels, not unique identifiers.
+// PID remains the lookup key within one captured snapshot.
+// This component does not infer parentage from executable names.
+// A process with a missing parent is still included in the tree.
+// A self-parent reference is treated as a root to avoid a loop.
+// The cycle guard also protects against inconsistent catalog records.
+// Depth values are assigned only after parent links have been resolved.
+// The formatter uses indentation to express nesting in a plain text view.
+// A richer UI can draw connector lines using the same depth values.
+// The summary exposes counts without requiring a second catalog traversal.
+// Freshness allows the HUD to mark old hierarchy data as stale.
+// No background thread is created by this builder.
+// The caller controls when a new hierarchy snapshot is requested.
+// Keep tree construction outside time-sensitive input handlers.
+// A failed build can be retried after the next valid process refresh.
+// This design keeps the monitoring view read-only and predictable.
+// The process tree is a view over the catalog, not a separate source of truth.
+// The caller should keep the matching catalog snapshot for cross-panel joins.
+// Resource values can be associated by PID while both snapshots are current.
+// If the catalog refreshes, rebuild the tree before using stored node indices.
+} // namespace jarvis
+// The UI can collapse a branch by skipping its child indices during rendering.
+// The UI can expand a branch by traversing the children stored on its node.
+// Keep the source snapshot alive when resolving returned node indices.
+// A tree refresh should replace the complete previous tree atomically.
+// This avoids presenting a mixture of old and new parent relationships.
+// The hierarchy is descriptive and does not imply process ownership.
+// A parent may be absent because it ended before enumeration completed.
+// A child may also disappear before the next refresh is collected.
+// The tree therefore represents one observation window, not a live kernel graph.
+// Keep any future UI sorting in a separate presentation copy.
+// The UI can collapse a branch by skipping its child indices during rendering.
+// The UI can expand a branch by traversing the children stored on its node.
+// Keep the source snapshot alive when resolving returned node indices.
+// A tree refresh should replace the complete previous tree atomically.
+// This avoids presenting a mixture of old and new parent relationships.
+// The hierarchy is descriptive and does not imply process ownership.
+// A parent may be absent because it ended before enumeration completed.
+// A child may also disappear before the next refresh is collected.
+// The tree therefore represents one observation window, not a live kernel graph.
+// Keep any future UI sorting in a separate presentation copy.
+// The UI can collapse a branch by skipping its child indices during rendering.
+// The UI can expand a branch by traversing the children stored on its node.
+// Keep the source snapshot alive when resolving returned node indices.
+// End of BLOCK 012 — Process hierarchy and tree view.
