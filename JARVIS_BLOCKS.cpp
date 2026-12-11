@@ -848,10 +848,38 @@ private:
         g.DrawRectangle(&bottomBorder, 220, 615, 860, 235);
         g.FillRectangle(&bottomFill, 1100, 615, 440, 235);
         g.DrawRectangle(&bottomBorder, 1100, 615, 440, 235);
-        drawText(g, L"АКТИВНЫЕ ПРОЦЕССЫ", 240, 635, 11,
+        drawText(g, L"ВИДЕОАДАПТЕРЫ", 240, 635, 11,
                  color(215, 145, 205, 230), true);
-        drawText(g, L"Список процессов появится после подключения мониторинга",
-                 240, 670, 10, color(145, 100, 150, 175));
+        if (gpus.empty()) {
+            drawText(g, L"Физические GPU не обнаружены", 240, 670, 10,
+                     color(145, 100, 150, 175));
+        } else {
+            const std::size_t visibleGpuCount = std::min<std::size_t>(gpus.size(), 4);
+            for (std::size_t i = 0; i < visibleGpuCount; ++i) {
+                const GpuInfo& gpu = gpus[i];
+                wchar_t line[256]{};
+                if (gpu.available) {
+                    if (gpu.vramAvailable) {
+                        swprintf_s(line, L"%ls  |  GPU %.0f%%  |  VRAM %ls / %ls",
+                            gpu.name.c_str(), gpu.usagePercent,
+                            formatGpuBytes(gpu.vramUsedBytes).c_str(),
+                            formatGpuBytes(gpu.vramTotalBytes).c_str());
+                    } else {
+                        swprintf_s(line, L"%ls  |  GPU %.0f%%  |  VRAM: нет данных",
+                            gpu.name.c_str(), gpu.usagePercent);
+                    }
+                } else {
+                    swprintf_s(line, L"%ls  |  %ls", gpu.name.c_str(),
+                        gpu.status.empty() ? L"Нет данных" : gpu.status.c_str());
+                }
+                drawText(g, line, 240, 670.0f + static_cast<float>(i) * 34.0f,
+                         9, color(175, 125, 185, 205));
+            }
+            if (gpus.size() > visibleGpuCount)
+                drawText(g, L"Остальные адаптеры доступны в полном списке мониторинга",
+                    240, 670.0f + static_cast<float>(visibleGpuCount) * 34.0f,
+                    8, color(135, 105, 150, 175));
+        }
         drawText(g, L"БЫСТРОЕ УПРАВЛЕНИЕ", 1120, 635, 11,
                  color(215, 145, 205, 230), true);
         drawText(g, L"Питание     Звук     Сеть     Яркость",
