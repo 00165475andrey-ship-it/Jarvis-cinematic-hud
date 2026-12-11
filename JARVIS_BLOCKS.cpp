@@ -1022,6 +1022,180 @@ private:
 // End of BLOCK 002 — renderer implementation.
 
 
+
+// ============================================================================
+// BLOCK 014 — Centered half-screen desktop HUD layout
+// ============================================================================
+namespace jarvis {
+
+struct HudWindowRect {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+
+    RECT native() const noexcept {
+        return RECT{ x, y, x + width, y + height };
+    }
+
+    bool valid() const noexcept {
+        return width > 0 && height > 0;
+    }
+};
+
+struct HudLayoutOptions {
+    int widthPercent = 71;
+    int heightPercent = 71;
+    int offsetX = 0;
+    int offsetY = 0;
+    bool centered = true;
+};
+
+class DesktopHudLayout final {
+public:
+    static constexpr int kMinimumWidth = 480;
+    static constexpr int kMinimumHeight = 270;
+    static constexpr int kMaximumPercent = 94;
+    static constexpr int kMinimumPercent = 40;
+
+    static HudLayoutOptions load(const Config& config) {
+        HudLayoutOptions options;
+        options.widthPercent = clampPercent(
+            config.readInt(L"Layout", L"WidthPercent", 71));
+        options.heightPercent = clampPercent(
+            config.readInt(L"Layout", L"HeightPercent", 71));
+        options.offsetX = clampOffset(
+            config.readInt(L"Layout", L"OffsetX", 0));
+        options.offsetY = clampOffset(
+            config.readInt(L"Layout", L"OffsetY", 0));
+        options.centered =
+            config.readInt(L"Layout", L"Centered", 1) != 0;
+        return options;
+    }
+
+    static void save(const Config& config,
+                     const HudLayoutOptions& options) {
+        config.writeInt(L"Layout", L"WidthPercent",
+                        clampPercent(options.widthPercent));
+        config.writeInt(L"Layout", L"HeightPercent",
+                        clampPercent(options.heightPercent));
+        config.writeInt(L"Layout", L"OffsetX",
+                        clampOffset(options.offsetX));
+        config.writeInt(L"Layout", L"OffsetY",
+                        clampOffset(options.offsetY));
+        config.writeInt(L"Layout", L"Centered",
+                        options.centered ? 1 : 0);
+    }
+
+    static RECT monitorBounds(HWND referenceWindow = nullptr) {
+        RECT bounds{};
+        HMONITOR monitor = nullptr;
+        if (referenceWindow) {
+            monitor = MonitorFromWindow(
+                referenceWindow, MONITOR_DEFAULTTONEAREST);
+        } else {
+            POINT primaryOrigin{ 0, 0 };
+            monitor = MonitorFromPoint(
+                primaryOrigin, MONITOR_DEFAULTTOPRIMARY);
+        }
+
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        if (monitor && GetMonitorInfoW(monitor, &info)) {
+            bounds = info.rcMonitor;
+            if (bounds.right > bounds.left &&
+                bounds.bottom > bounds.top) {
+                return bounds;
+            }
+        }
+
+        bounds.left = 0;
+        bounds.top = 0;
+        bounds.right = GetSystemMetrics(SM_CXSCREEN);
+        bounds.bottom = GetSystemMetrics(SM_CYSCREEN);
+        return bounds;
+    }
+
+    static HudWindowRect calculate(
+        const RECT& monitor, const HudLayoutOptions& rawOptions) {
+        HudLayoutOptions options = rawOptions;
+        options.widthPercent = clampPercent(options.widthPercent);
+        options.heightPercent = clampPercent(options.heightPercent);
+        options.offsetX = clampOffset(options.offsetX);
+        options.offsetY = clampOffset(options.offsetY);
+
+        const int monitorWidth =
+            std::max(1L, monitor.right - monitor.left);
+        const int monitorHeight =
+            std::max(1L, monitor.bottom - monitor.top);
+
+        int width = monitorWidth * options.widthPercent / 100;
+        int height = monitorHeight * options.heightPercent / 100;
+        width = std::min(width, monitorWidth);
+        height = std::min(height, monitorHeight);
+
+        if (monitorWidth >= kMinimumWidth)
+            width = std::max(width, kMinimumWidth);
+        if (monitorHeight >= kMinimumHeight)
+            height = std::max(height, kMinimumHeight);
+
+        width = std::min(width, monitorWidth);
+        height = std::min(height, monitorHeight);
+
+        int x = monitor.left;
+        int y = monitor.top;
+        if (options.centered) {
+            x += (monitorWidth - width) / 2;
+            y += (monitorHeight - height) / 2;
+        }
+        x += options.offsetX;
+        y += options.offsetY;
+
+        x = clampPosition(x, monitor.left, monitor.right - width);
+        y = clampPosition(y, monitor.top, monitor.bottom - height);
+
+        return HudWindowRect{ x, y, width, height };
+    }
+
+    static HudWindowRect forWindow(
+        HWND window, const Config& config) {
+        const auto options = load(config);
+        return calculate(monitorBounds(window), options);
+    }
+
+    static bool apply(HWND window, const Config& config) {
+        if (!window || !IsWindow(window)) return false;
+        const HudWindowRect rect = forWindow(window, config);
+        if (!rect.valid()) return false;
+        return SetWindowPos(
+            window, nullptr, rect.x, rect.y,
+            rect.width, rect.height,
+            SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
+    }
+
+    static int defaultAreaPercent() noexcept {
+        // 71% of width multiplied by 71% of height is about half the screen.
+        return 50;
+    }
+
+private:
+    static int clampPercent(int value) noexcept {
+        return std::clamp(value, kMinimumPercent, kMaximumPercent);
+    }
+
+    static int clampOffset(int value) noexcept {
+        return std::clamp(value, -8192, 8192);
+    }
+
+    static int clampPosition(int value, int minimum,
+                             int maximum) noexcept {
+        if (maximum < minimum) return minimum;
+        return std::clamp(value, minimum, maximum);
+    }
+};
+
+} // namespace jarvis
+
 class Application final {
 public:
     int run(HINSTANCE instance, int showCommand) {
@@ -1138,13 +1312,20 @@ private:
     }
 
     bool createMainWindow(int showCommand) {
+        const RECT monitor = DesktopHudLayout::monitorBounds();
+        const HudLayoutOptions options =
+            DesktopHudLayout::load(*config_);
+        const HudWindowRect layout =
+            DesktopHudLayout::calculate(monitor, options);
+        if (!layout.valid()) return false;
+
         context_.mainWindow = CreateWindowExW(
             WS_EX_TOOLWINDOW,
             kWindowClass,
             kAppName,
             WS_POPUP,
-            CW_USEDEFAULT, CW_USEDEFAULT,
-            900, 600,
+            layout.x, layout.y,
+            layout.width, layout.height,
             nullptr, nullptr,
             context_.instance,
             this);
@@ -1153,6 +1334,9 @@ private:
 
         ShowWindow(context_.mainWindow, showCommand);
         UpdateWindow(context_.mainWindow);
+        Logger::instance().write(
+            LogLevel::Info,
+            L"HUD window created as a centered desktop panel.");
         return true;
     }
 
@@ -1208,6 +1392,11 @@ private:
 
         case WM_PAINT:
             HudRenderer::paint(window, telemetrySnapshot_, gpu_.Snapshot(), temperatureSnapshot_);
+            return 0;
+
+        case WM_DISPLAYCHANGE:
+            DesktopHudLayout::apply(window, *config_);
+            InvalidateRect(window, nullptr, FALSE);
             return 0;
 
         case WM_ERASEBKGND:
@@ -3134,3 +3323,179 @@ public:
 
 } // namespace jarvis
 // End of BLOCK 013 — Unified per-process dashboard data.
+// ============================================================================
+// BLOCK 014 — Centered half-screen desktop HUD layout
+// ============================================================================
+namespace jarvis {
+
+struct HudWindowRect {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+
+    RECT native() const noexcept {
+        return RECT{ x, y, x + width, y + height };
+    }
+
+    bool valid() const noexcept {
+        return width > 0 && height > 0;
+    }
+};
+
+struct HudLayoutOptions {
+    int widthPercent = 71;
+    int heightPercent = 71;
+    int offsetX = 0;
+    int offsetY = 0;
+    bool centered = true;
+};
+
+class DesktopHudLayout final {
+public:
+    static constexpr int kMinimumWidth = 480;
+    static constexpr int kMinimumHeight = 270;
+    static constexpr int kMaximumPercent = 94;
+    static constexpr int kMinimumPercent = 40;
+
+    static HudLayoutOptions load(const Config& config) {
+        HudLayoutOptions options;
+        options.widthPercent = clampPercent(
+            config.readInt(L"Layout", L"WidthPercent", 71));
+        options.heightPercent = clampPercent(
+            config.readInt(L"Layout", L"HeightPercent", 71));
+        options.offsetX = clampOffset(
+            config.readInt(L"Layout", L"OffsetX", 0));
+        options.offsetY = clampOffset(
+            config.readInt(L"Layout", L"OffsetY", 0));
+        options.centered =
+            config.readInt(L"Layout", L"Centered", 1) != 0;
+        return options;
+    }
+
+    static void save(const Config& config,
+                     const HudLayoutOptions& options) {
+        config.writeInt(L"Layout", L"WidthPercent",
+                        clampPercent(options.widthPercent));
+        config.writeInt(L"Layout", L"HeightPercent",
+                        clampPercent(options.heightPercent));
+        config.writeInt(L"Layout", L"OffsetX",
+                        clampOffset(options.offsetX));
+        config.writeInt(L"Layout", L"OffsetY",
+                        clampOffset(options.offsetY));
+        config.writeInt(L"Layout", L"Centered",
+                        options.centered ? 1 : 0);
+    }
+
+    static RECT monitorBounds(HWND referenceWindow = nullptr) {
+        RECT bounds{};
+        HMONITOR monitor = nullptr;
+        if (referenceWindow) {
+            monitor = MonitorFromWindow(
+                referenceWindow, MONITOR_DEFAULTTONEAREST);
+        } else {
+            POINT primaryOrigin{ 0, 0 };
+            monitor = MonitorFromPoint(
+                primaryOrigin, MONITOR_DEFAULTTOPRIMARY);
+        }
+
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        if (monitor && GetMonitorInfoW(monitor, &info)) {
+            bounds = info.rcMonitor;
+            if (bounds.right > bounds.left &&
+                bounds.bottom > bounds.top) {
+                return bounds;
+            }
+        }
+
+        bounds.left = 0;
+        bounds.top = 0;
+        bounds.right = GetSystemMetrics(SM_CXSCREEN);
+        bounds.bottom = GetSystemMetrics(SM_CYSCREEN);
+        return bounds;
+    }
+
+    static HudWindowRect calculate(
+        const RECT& monitor, const HudLayoutOptions& rawOptions) {
+        HudLayoutOptions options = rawOptions;
+        options.widthPercent = clampPercent(options.widthPercent);
+        options.heightPercent = clampPercent(options.heightPercent);
+        options.offsetX = clampOffset(options.offsetX);
+        options.offsetY = clampOffset(options.offsetY);
+
+        const int monitorWidth =
+            std::max(1L, monitor.right - monitor.left);
+        const int monitorHeight =
+            std::max(1L, monitor.bottom - monitor.top);
+
+        int width = monitorWidth * options.widthPercent / 100;
+        int height = monitorHeight * options.heightPercent / 100;
+        width = std::min(width, monitorWidth);
+        height = std::min(height, monitorHeight);
+
+        if (monitorWidth >= kMinimumWidth)
+            width = std::max(width, kMinimumWidth);
+        if (monitorHeight >= kMinimumHeight)
+            height = std::max(height, kMinimumHeight);
+
+        width = std::min(width, monitorWidth);
+        height = std::min(height, monitorHeight);
+
+        int x = monitor.left;
+        int y = monitor.top;
+        if (options.centered) {
+            x += (monitorWidth - width) / 2;
+            y += (monitorHeight - height) / 2;
+        }
+        x += options.offsetX;
+        y += options.offsetY;
+
+        x = clampPosition(x, monitor.left, monitor.right - width);
+        y = clampPosition(y, monitor.top, monitor.bottom - height);
+
+        return HudWindowRect{ x, y, width, height };
+    }
+
+    static HudWindowRect forWindow(
+        HWND window, const Config& config) {
+        const auto options = load(config);
+        return calculate(monitorBounds(window), options);
+    }
+
+    static bool apply(HWND window, const Config& config) {
+        if (!window || !IsWindow(window)) return false;
+        const HudWindowRect rect = forWindow(window, config);
+        if (!rect.valid()) return false;
+        return SetWindowPos(
+            window, nullptr, rect.x, rect.y,
+            rect.width, rect.height,
+            SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
+    }
+
+    static int defaultAreaPercent() noexcept {
+        // 71% of width multiplied by 71% of height is about half the screen.
+        return 50;
+    }
+
+private:
+    static int clampPercent(int value) noexcept {
+        return std::clamp(value, kMinimumPercent, kMaximumPercent);
+    }
+
+    static int clampOffset(int value) noexcept {
+        return std::clamp(value, -8192, 8192);
+    }
+
+    static int clampPosition(int value, int minimum,
+                             int maximum) noexcept {
+        if (maximum < minimum) return minimum;
+        return std::clamp(value, minimum, maximum);
+    }
+};
+
+} // namespace jarvis
+
+class Application final {
+
+// End of BLOCK 014 — Centered half-screen desktop HUD layout.
