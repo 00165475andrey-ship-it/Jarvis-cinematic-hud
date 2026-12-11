@@ -232,9 +232,7 @@ public:
 
         drawBackground(graphics, width, height);
         drawGrid(graphics, width, height);
-        drawHeader(graphics, width);
-        drawReactor(graphics, width, height);
-        drawStatusPanel(graphics, width, height);
+        drawDashboard(graphics, width, height);
 
         EndPaint(window, &paint);
     }
@@ -382,6 +380,220 @@ private:
         g.DrawLine(&accent, width - 214, height - 24,
                    width - 24, height - 24);
     }
+
+    // -------------------------------------------------------------------------
+    // BLOCK 003 — Full dashboard composition
+    // A 16:9 desktop dashboard inspired by the supplied four-theme references.
+    // Values that are not connected to telemetry are deliberately shown as "—".
+    // -------------------------------------------------------------------------
+
+    static void drawText(Gdiplus::Graphics& g, const wchar_t* text,
+                         float x, float y, float size,
+                         Gdiplus::Color tint, bool bold = false) {
+        Gdiplus::FontFamily family(L"Segoe UI");
+        Gdiplus::Font font(&family, size,
+            bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
+            Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush brush(tint);
+        g.DrawString(text, -1, &font, Gdiplus::PointF(x, y), &brush);
+    }
+
+    static void drawCard(Gdiplus::Graphics& g, float x, float y,
+                         float w, float h, const wchar_t* title,
+                         const wchar_t* value, const wchar_t* detail) {
+        Gdiplus::SolidBrush fill(color(205, 5, 23, 40));
+        Gdiplus::Pen outline(color(145, 30, 145, 190), 1.0f);
+        Gdiplus::RectF box(x, y, w, h);
+        g.FillRectangle(&fill, box);
+        g.DrawRectangle(&outline, box);
+        Gdiplus::Pen accent(color(190, 0, 190, 235), 2.0f);
+        g.DrawLine(&accent, x + 10, y + 9, x + 42, y + 9);
+        drawText(g, title, x + 12, y + 17, 10,
+                 color(205, 105, 190, 215), true);
+        drawText(g, value, x + 12, y + 37, 23,
+                 color(245, 220, 245, 255), true);
+        drawText(g, detail, x + 12, y + h - 22, 9,
+                 color(165, 105, 160, 185));
+    }
+
+    static void drawNavItem(Gdiplus::Graphics& g, float x, float y,
+                            const wchar_t* label, bool active) {
+        const auto bg = active ? color(65, 0, 145, 205)
+                               : color(0, 0, 0, 0);
+        Gdiplus::SolidBrush fill(bg);
+        Gdiplus::RectF box(x, y, 142, 34);
+        if (active) g.FillRectangle(&fill, box);
+        Gdiplus::Pen marker(color(active ? 230 : 0, 0, 205, 255), 3.0f);
+        if (active) g.DrawLine(&marker, x + 2, y + 5, x + 2, y + 29);
+        drawText(g, label, x + 15, y + 9, 11,
+                 active ? color(250, 170, 235, 255)
+                        : color(175, 125, 165, 190), active);
+    }
+
+    static void drawModuleTile(Gdiplus::Graphics& g, float x, float y,
+                               float w, const wchar_t* title,
+                               const wchar_t* description,
+                               const wchar_t* state) {
+        Gdiplus::SolidBrush fill(color(190, 4, 20, 35));
+        Gdiplus::Pen border(color(115, 25, 115, 155), 1.0f);
+        Gdiplus::RectF tile(x, y, w, 62);
+        g.FillRectangle(&fill, tile);
+        g.DrawRectangle(&border, tile);
+        drawText(g, title, x + 11, y + 9, 11,
+                 color(230, 150, 220, 245), true);
+        drawText(g, description, x + 11, y + 29, 9,
+                 color(160, 105, 155, 180));
+        drawText(g, state, x + w - 76, y + 9, 8,
+                 color(180, 90, 205, 220));
+    }
+
+    static void drawDashboard(Gdiplus::Graphics& g, int width, int height) {
+        if (width < 700 || height < 420) {
+            drawHeader(g, width);
+            drawReactor(g, width, height);
+            drawStatusPanel(g, width, height);
+            return;
+        }
+
+        const float scaleX = static_cast<float>(width) / 1600.0f;
+        const float scaleY = static_cast<float>(height) / 900.0f;
+        g.ScaleTransform(scaleX, scaleY);
+
+        // Sidebar
+        Gdiplus::SolidBrush sidebar(color(225, 3, 13, 26));
+        Gdiplus::Pen sideLine(color(120, 25, 125, 175), 1.0f);
+        g.FillRectangle(&sidebar, 0, 0, 188, 900);
+        g.DrawLine(&sideLine, 188, 0, 188, 900);
+        drawText(g, L"J.A.R.V.I.S.", 22, 25, 21,
+                 color(255, 95, 220, 255), true);
+        drawText(g, L"DESKTOP INTELLIGENCE", 23, 54, 8,
+                 color(155, 95, 170, 195));
+        drawNavItem(g, 18, 105, L"Главная", true);
+        drawNavItem(g, 18, 148, L"Системы", false);
+        drawNavItem(g, 18, 191, L"Приложения", false);
+        drawNavItem(g, 18, 234, L"Сценарии", false);
+        drawNavItem(g, 18, 277, L"Голосовой модуль", false);
+        drawNavItem(g, 18, 320, L"Оверлеи", false);
+        drawNavItem(g, 18, 363, L"Настройки", false);
+        drawNavItem(g, 18, 406, L"О программе", false);
+
+        Gdiplus::Pen sidebarRule(color(75, 35, 115, 155), 1.0f);
+        g.DrawLine(&sidebarRule, 20, 475, 168, 475);
+        drawText(g, L"СОСТОЯНИЕ", 24, 495, 9,
+                 color(150, 95, 165, 185), true);
+        drawText(g, L"Ядро интерфейса", 24, 520, 10,
+                 color(210, 155, 205, 225));
+        drawText(g, L"Активно", 24, 540, 9,
+                 color(230, 80, 220, 175));
+        drawText(g, L"Стиль: J.A.R.V.I.S.", 24, 850, 9,
+                 color(155, 105, 165, 190));
+
+        // Header and live local clock
+        drawText(g, L"ЦЕНТР УПРАВЛЕНИЯ", 220, 26, 17,
+                 color(245, 185, 225, 245), true);
+        drawText(g, L"Мониторинг системы и быстрый доступ к модулям",
+                 222, 53, 10, color(155, 105, 165, 190));
+        SYSTEMTIME now{};
+        GetLocalTime(&now);
+        wchar_t clock[32]{};
+        wchar_t date[48]{};
+        swprintf_s(clock, L"%02u:%02u:%02u",
+                   now.wHour, now.wMinute, now.wSecond);
+        swprintf_s(date, L"%02u.%02u.%04u",
+                   now.wDay, now.wMonth, now.wYear);
+        drawText(g, clock, 1330, 22, 25,
+                 color(250, 175, 235, 255), true);
+        drawText(g, date, 1360, 55, 9,
+                 color(160, 115, 175, 200));
+
+        Gdiplus::Pen headerRule(color(105, 35, 145, 190), 1.0f);
+        g.DrawLine(&headerRule, 218, 82, 1565, 82);
+
+        // Six telemetry cards. The telemetry provider will populate them later.
+        const float metricX = 220.0f;
+        const float metricY = 105.0f;
+        const float metricW = 205.0f;
+        const float metricGap = 18.0f;
+        drawCard(g, metricX, metricY, metricW, 92,
+                 L"CPU", L"—", L"Загрузка процессора");
+        drawCard(g, metricX + (metricW + metricGap), metricY, metricW, 92,
+                 L"RAM", L"—", L"Оперативная память");
+        drawCard(g, metricX + 2 * (metricW + metricGap), metricY, metricW, 92,
+                 L"GPU", L"—", L"Загрузка видеокарты");
+        drawCard(g, metricX + 3 * (metricW + metricGap), metricY, metricW, 92,
+                 L"VRAM", L"—", L"Видеопамять");
+        drawCard(g, metricX + 4 * (metricW + metricGap), metricY, metricW, 92,
+                 L"DISK", L"—", L"Накопитель C:");
+        drawCard(g, metricX + 5 * (metricW + metricGap), metricY, metricW, 92,
+                 L"NETWORK", L"—", L"Приём / передача");
+
+        // Reactor area and assistant status
+        Gdiplus::SolidBrush reactorPanel(color(125, 3, 19, 34));
+        Gdiplus::Pen reactorBorder(color(110, 30, 135, 180), 1.0f);
+        Gdiplus::RectF reactorBox(220, 220, 430, 365);
+        g.FillRectangle(&reactorPanel, reactorBox);
+        g.DrawRectangle(&reactorBorder, reactorBox);
+        const float cx = 435.0f;
+        const float cy = 382.0f;
+        Gdiplus::Pen ringA(color(100, 0, 130, 230), 2.0f);
+        Gdiplus::Pen ringB(color(205, 35, 185, 245), 3.0f);
+        Gdiplus::Pen ringC(color(150, 80, 220, 255), 1.2f);
+        g.DrawEllipse(&ringA, cx - 118, cy - 118, 236, 236);
+        g.DrawEllipse(&ringB, cx - 94, cy - 94, 188, 188);
+        g.DrawEllipse(&ringC, cx - 66, cy - 66, 132, 132);
+        for (int a = 0; a < 360; a += 15)
+            g.DrawArc(&ringC, cx - 108, cy - 108, 216, 216,
+                      static_cast<Gdiplus::REAL>(a), 5.0f);
+        Gdiplus::SolidBrush core(color(80, 0, 160, 255));
+        Gdiplus::SolidBrush coreLight(color(235, 120, 230, 255));
+        g.FillEllipse(&core, cx - 42, cy - 42, 84, 84);
+        g.FillEllipse(&coreLight, cx - 7, cy - 7, 14, 14);
+        drawText(g, L"J.A.R.V.I.S.", 365, 510, 16,
+                 color(245, 165, 230, 255), true);
+        drawText(g, L"ОЖИДАНИЕ КОМАНДЫ", 363, 540, 9,
+                 color(180, 95, 205, 220));
+
+        // Module grid: six distinct capabilities, ready for real handlers.
+        drawText(g, L"МОДУЛИ И УПРАВЛЕНИЕ", 680, 220, 12,
+                 color(225, 150, 215, 240), true);
+        drawModuleTile(g, 680, 250, 420, L"Производительность",
+                       L"Профили питания и режимы Windows", L"МОДУЛЬ");
+        drawModuleTile(g, 1120, 250, 420, L"Автоматизация",
+                       L"Сценарии и последовательности действий", L"МОДУЛЬ");
+        drawModuleTile(g, 680, 322, 420, L"Сеть",
+                       L"Состояние подключения и трафик", L"МОДУЛЬ");
+        drawModuleTile(g, 1120, 322, 420, L"Голосовой помощник",
+                       L"Точные команды, офлайн-распознавание Vosk", L"F7");
+        drawModuleTile(g, 680, 394, 420, L"Закрепляемые оверлеи",
+                       L"Перемещение, прозрачность и режим поверх окон", L"МОДУЛЬ");
+        drawModuleTile(g, 1120, 394, 420, L"Мониторинг",
+                       L"Температуры и дополнительные датчики при поддержке", L"МОДУЛЬ");
+
+        // Bottom utility zones
+        Gdiplus::SolidBrush bottomFill(color(145, 3, 17, 31));
+        Gdiplus::Pen bottomBorder(color(95, 25, 110, 150), 1.0f);
+        g.FillRectangle(&bottomFill, 220, 615, 860, 235);
+        g.DrawRectangle(&bottomBorder, 220, 615, 860, 235);
+        g.FillRectangle(&bottomFill, 1100, 615, 440, 235);
+        g.DrawRectangle(&bottomBorder, 1100, 615, 440, 235);
+        drawText(g, L"АКТИВНЫЕ ПРОЦЕССЫ", 240, 635, 11,
+                 color(215, 145, 205, 230), true);
+        drawText(g, L"Список процессов появится после подключения мониторинга",
+                 240, 670, 10, color(145, 100, 150, 175));
+        drawText(g, L"БЫСТРОЕ УПРАВЛЕНИЕ", 1120, 635, 11,
+                 color(215, 145, 205, 230), true);
+        drawText(g, L"Питание     Звук     Сеть     Яркость",
+                 1120, 675, 10, color(175, 125, 175, 200));
+        drawText(g, L"Режим: стандартный", 1120, 735, 10,
+                 color(205, 150, 205, 225));
+        drawText(g, L"Тема: J.A.R.V.I.S. Classic", 1120, 758, 10,
+                 color(165, 120, 170, 195));
+        drawText(g, L"Данные датчиков не подключены отображаются прочерком",
+                 1120, 810, 8, color(125, 105, 140, 160));
+
+        g.ResetTransform();
+    }
+
 };
 
 // End of BLOCK 002 — renderer implementation.
