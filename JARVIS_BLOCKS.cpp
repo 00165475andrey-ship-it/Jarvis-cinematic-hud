@@ -1760,3 +1760,220 @@ private:
 // Reserved continuation slot 248 in source block 008.
 // Reserved continuation slot 249 in source block 008.
 // Reserved continuation slot 250 in source block 008.
+// ============================================================================
+// BLOCK 009 — Process insights service
+// Coordinates process enumeration and read-only resource sampling.
+// ============================================================================
+namespace jarvis {
+struct ProcessInsightsSnapshot {
+    std::vector<ProcessResourceRecord> processes;
+    std::chrono::system_clock::time_point capturedAt{};
+    std::size_t totalProcesses = 0;
+    std::size_t readableProcesses = 0;
+    std::size_t inaccessibleProcesses = 0;
+    std::uint64_t totalWorkingSetBytes = 0;
+    bool enumerationAvailable = false;
+    bool resourceDataAvailable = false;
+};
+class ProcessInsightsService final {
+public:
+    ProcessInsightsService() = default;
+    ProcessInsightsService(const ProcessInsightsService&) = delete;
+    ProcessInsightsService& operator=(const ProcessInsightsService&) = delete;
+    ~ProcessInsightsService() { stop(); }
+    bool start(std::chrono::milliseconds refresh = std::chrono::seconds(3),
+               std::chrono::milliseconds resource = std::chrono::seconds(5)) {
+        if (worker_.joinable()) return false;
+        refresh_ = clamp(refresh);
+        resource_ = clamp(resource);
+        stopping_.store(false);
+        try {
+            worker_ = std::thread([this] { run(); });
+        } catch (...) {
+            stopping_.store(true);
+            Logger::instance().write(LogLevel::Error,
+                L"Process insights service could not start.");
+            return false;
+        }
+        return true;
+    }
+    void stop() noexcept {
+        stopping_.store(true);
+        wake_.notify_all();
+        if (worker_.joinable()) worker_.join();
+    }
+    bool isRunning() const noexcept {
+        return worker_.joinable() && !stopping_.load();
+    }
+    ProcessInsightsSnapshot snapshot() const {
+        std::scoped_lock lock(snapshotMutex_);
+        return current_;
+    }
+    std::vector<ProcessResourceRecord> search(
+        std::wstring_view query, std::size_t limit = 64) const {
+        std::vector<ProcessResourceRecord> result;
+        if (query.empty() || limit == 0) return result;
+        const auto data = snapshot();
+        std::wstring needle(query);
+        normalize(needle);
+        for (const auto& item : data.processes) {
+            std::wstring name = item.executable;
+            std::wstring path = item.imagePath;
+            normalize(name);
+            normalize(path);
+            if (name.find(needle) == std::wstring::npos &&
+                path.find(needle) == std::wstring::npos) continue;
+            result.push_back(item);
+            if (result.size() >= limit) break;
+        }
+        return result;
+    }
+    bool find(DWORD pid, ProcessResourceRecord& output) const {
+        const auto data = snapshot();
+        const auto it = std::find_if(data.processes.begin(),
+            data.processes.end(), [pid](const auto& item) {
+                return item.processId == pid;
+            });
+        if (it == data.processes.end()) return false;
+        output = *it;
+        return true;
+    }
+    std::vector<ProcessResourceRecord> topMemoryConsumers(
+        std::size_t count = 8) const {
+        std::vector<ProcessResourceRecord> result;
+        const auto data = snapshot();
+        if (!data.resourceDataAvailable || count == 0) return result;
+        for (const auto& item : data.processes) {
+            if (!item.memoryAvailable) continue;
+            result.push_back(item);
+            if (result.size() >= count) break;
+        }
+        return result;
+    }
+    static std::wstring accessLabel(const ProcessResourceRecord& item) {
+        if (item.memoryAvailable) return L"Данные доступны";
+        if (item.errorCode == ERROR_ACCESS_DENIED)
+            return L"Недостаточно прав";
+        if (item.errorCode == ERROR_INVALID_PARAMETER)
+            return L"Процесс уже завершён";
+        if (item.errorCode == ERROR_INVALID_HANDLE)
+            return L"Недействительный дескриптор";
+        if (item.errorCode == ERROR_SUCCESS)
+            return L"Данные недоступны";
+        wchar_t text[80]{};
+        swprintf_s(text, L"Ошибка Windows: %lu",
+            static_cast<unsigned long>(item.errorCode));
+        return text;
+    }
+private:
+    static std::chrono::milliseconds clamp(
+        std::chrono::milliseconds value) {
+        if (value < std::chrono::milliseconds(1000))
+            return std::chrono::milliseconds(1000);
+        if (value > std::chrono::minutes(1))
+            return std::chrono::minutes(1);
+        return value;
+    }
+    static void normalize(std::wstring& value) {
+        for (auto& ch : value)
+            ch = static_cast<wchar_t>(std::towlower(ch));
+    }
+    void run() noexcept {
+        auto nextResource = std::chrono::steady_clock::time_point::min();
+        while (!stopping_.load()) {
+            const bool ok = catalog_.refresh();
+            const auto list = catalog_.snapshot();
+            const auto now = std::chrono::steady_clock::now();
+            if (ok && now >= nextResource) {
+                resourceMonitor_.sample(list);
+                nextResource = now + resource_;
+            }
+            publish(ok, list);
+            std::unique_lock<std::mutex> lock(waitMutex_);
+            wake_.wait_for(lock, refresh_, [this] {
+                return stopping_.load();
+            });
+        }
+    }
+    void publish(bool enumerated, const ProcessSnapshot& list) {
+        ProcessInsightsSnapshot next;
+        next.capturedAt = std::chrono::system_clock::now();
+        next.enumerationAvailable = enumerated && list.valid;
+        next.totalProcesses = list.processes.size();
+        const auto data = resourceMonitor_.snapshot();
+        if (data.valid) {
+            next.processes = data.records;
+            next.readableProcesses = data.accessibleCount;
+            next.inaccessibleProcesses = data.inaccessibleCount;
+            next.resourceDataAvailable = true;
+            for (const auto& item : data.records)
+                if (item.memoryAvailable)
+                    next.totalWorkingSetBytes += item.workingSetBytes;
+        }
+        std::scoped_lock lock(snapshotMutex_);
+        current_ = std::move(next);
+    }
+    ProcessCatalog catalog_;
+    ProcessResourceMonitor resourceMonitor_;
+    std::thread worker_;
+    std::atomic<bool> stopping_{true};
+    std::chrono::milliseconds refresh_{3000};
+    std::chrono::milliseconds resource_{5000};
+    mutable std::mutex snapshotMutex_;
+    ProcessInsightsSnapshot current_;
+    std::mutex waitMutex_;
+    std::condition_variable wake_;
+};
+class ProcessInsightsFormatter final {
+public:
+    static std::wstring memory(const ProcessResourceRecord& item) {
+        return item.memoryAvailable
+            ? ProcessResourceMonitor::formatBytes(item.workingSetBytes)
+            : L"—";
+    }
+    static std::wstring privateMemory(const ProcessResourceRecord& item) {
+        return item.memoryAvailable
+            ? ProcessResourceMonitor::formatBytes(item.privateBytes)
+            : L"—";
+    }
+    static std::wstring name(const ProcessResourceRecord& item) {
+        return item.executable.empty() ? L"Неизвестный процесс"
+                                       : item.executable;
+    }
+    static std::wstring pid(DWORD value) {
+        return ProcessCatalog::formatProcessId(value);
+    }
+};
+class ProcessInsightsSummary final {
+public:
+    static double readablePercent(const ProcessInsightsSnapshot& data) {
+        if (data.totalProcesses == 0) return 0.0;
+        return 100.0 * static_cast<double>(data.readableProcesses) /
+               static_cast<double>(data.totalProcesses);
+    }
+    static std::wstring countLabel(const ProcessInsightsSnapshot& data) {
+        wchar_t text[64]{};
+        swprintf_s(text, L"%zu процессов", data.totalProcesses);
+        return text;
+    }
+    static std::wstring memoryLabel(const ProcessInsightsSnapshot& data) {
+        if (!data.resourceDataAvailable) return L"Нет данных";
+        return ProcessResourceMonitor::formatBytes(
+            data.totalWorkingSetBytes);
+    }
+    static bool isFresh(const ProcessInsightsSnapshot& data,
+                        std::chrono::seconds age = std::chrono::seconds(15)) {
+        if (data.capturedAt.time_since_epoch().count() == 0) return false;
+        return std::chrono::system_clock::now() - data.capturedAt <= age;
+    }
+    static std::wstring freshness(const ProcessInsightsSnapshot& data) {
+        return isFresh(data) ? L"Актуальные данные" : L"Данные устарели";
+    }
+    static std::wstring availability(const ProcessInsightsSnapshot& data) {
+        if (!data.enumerationAvailable) return L"Список процессов недоступен";
+        if (!data.resourceDataAvailable) return L"Ожидание данных памяти";
+        return L"Мониторинг активен";
+    }
+};
+} // namespace jarvis
+// End of BLOCK 009 — Process insights service.
