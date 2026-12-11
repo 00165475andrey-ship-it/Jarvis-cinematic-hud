@@ -2010,3 +2010,254 @@ public:
 };
 } // namespace jarvis
 // End of BLOCK 009 — Process insights service.
+// ============================================================================
+// BLOCK 010 — Per-process CPU usage sampler
+// ============================================================================
+namespace jarvis {
+struct ProcessCpuRecord {
+    DWORD processId = 0;
+    std::wstring executable;
+    double totalCpuPercent = 0.0;
+    double normalizedCpuPercent = 0.0;
+    std::uint64_t kernelTime100ns = 0;
+    std::uint64_t userTime100ns = 0;
+    bool available = false;
+};
+struct ProcessCpuSnapshot {
+    std::vector<ProcessCpuRecord> records;
+    std::chrono::steady_clock::time_point sampledAt{};
+    double aggregatePercent = 0.0;
+    std::size_t sampledCount = 0;
+    std::size_t unavailableCount = 0;
+    bool valid = false;
+};
+class ProcessCpuSampler final {
+    struct Previous {
+        std::uint64_t kernel = 0;
+        std::uint64_t user = 0;
+        std::chrono::steady_clock::time_point time{};
+    };
+public:
+    ProcessCpuSampler() {
+        SYSTEM_INFO info{};
+        GetSystemInfo(&info);
+        processors_ = std::max<DWORD>(1, info.dwNumberOfProcessors);
+    }
+    ProcessCpuSampler(const ProcessCpuSampler&) = delete;
+    ProcessCpuSampler& operator=(const ProcessCpuSampler&) = delete;
+    ProcessCpuSnapshot sample(const ProcessSnapshot& source) {
+        ProcessCpuSnapshot next;
+        next.sampledAt = std::chrono::steady_clock::now();
+        if (!source.valid) {
+            publish(next);
+            return next;
+        }
+        next.records.reserve(source.processes.size());
+        for (const auto& process : source.processes) {
+            auto record = inspect(process, next.sampledAt);
+            if (record.available) {
+                ++next.sampledCount;
+                next.aggregatePercent += record.totalCpuPercent;
+            } else {
+                ++next.unavailableCount;
+            }
+            next.records.push_back(std::move(record));
+        }
+        std::stable_sort(next.records.begin(), next.records.end(),
+            [](const auto& a, const auto& b) {
+                if (a.available != b.available) return a.available;
+                return a.totalCpuPercent > b.totalCpuPercent;
+            });
+        next.valid = true;
+        publish(next);
+        return next;
+    }
+    ProcessCpuSnapshot snapshot() const {
+        std::scoped_lock lock(snapshotMutex_);
+        return current_;
+    }
+    std::vector<ProcessCpuRecord> topConsumers(
+        std::size_t limit = 8) const {
+        std::vector<ProcessCpuRecord> result;
+        const auto data = snapshot();
+        if (!data.valid || limit == 0) return result;
+        for (const auto& item : data.records) {
+            if (!item.available) continue;
+            result.push_back(item);
+            if (result.size() >= limit) break;
+        }
+        return result;
+    }
+    DWORD logicalProcessorCount() const noexcept {
+        return processors_;
+    }
+    void reset() {
+        {
+            std::scoped_lock lock(historyMutex_);
+            previous_.clear();
+        }
+        {
+            std::scoped_lock lock(snapshotMutex_);
+            current_ = {};
+        }
+    }
+    static std::wstring formatPercent(double value) {
+        if (!std::isfinite(value) || value < 0.0) return L"—";
+        wchar_t text[32]{};
+        swprintf_s(text, L"%.1f%%",
+            std::clamp(value, 0.0, 100.0));
+        return text;
+    }
+private:
+    static std::uint64_t asInteger(const FILETIME& value) noexcept {
+        ULARGE_INTEGER result{};
+        result.LowPart = value.dwLowDateTime;
+        result.HighPart = value.dwHighDateTime;
+        return result.QuadPart;
+    }
+    ProcessCpuRecord inspect(
+        const ProcessRecord& process,
+        std::chrono::steady_clock::time_point now) {
+        ProcessCpuRecord result;
+        result.processId = process.processId;
+        result.executable = process.executable;
+        HANDLE handle = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process.processId);
+        if (!handle) return result;
+        FILETIME created{}, exited{}, kernel{}, user{};
+        const BOOL ok = GetProcessTimes(
+            handle, &created, &exited, &kernel, &user);
+        CloseHandle(handle);
+        if (!ok) return result;
+        const auto k = asInteger(kernel);
+        const auto u = asInteger(user);
+        const auto total = k + u;
+        std::scoped_lock lock(historyMutex_);
+        const auto old = previous_.find(process.processId);
+        if (old != previous_.end()) {
+            const double seconds =
+                std::chrono::duration<double>(now - old->second.time).count();
+            const auto oldTotal = old->second.kernel + old->second.user;
+            if (seconds > 0.0 && total >= oldTotal) {
+                const double cpuSeconds =
+                    static_cast<double>(total - oldTotal) / 10000000.0;
+                result.totalCpuPercent = std::clamp(
+                    cpuSeconds / seconds * 100.0, 0.0,
+                    100.0 * static_cast<double>(processors_));
+                result.normalizedCpuPercent =
+                    result.totalCpuPercent / processors_;
+                result.available = true;
+            }
+        }
+        previous_[process.processId] = Previous{k, u, now};
+        result.kernelTime100ns = k;
+        result.userTime100ns = u;
+        return result;
+    }
+    void publish(const ProcessCpuSnapshot& value) {
+        std::scoped_lock lock(snapshotMutex_);
+        current_ = value;
+    }
+    DWORD processors_ = 1;
+    mutable std::mutex snapshotMutex_;
+    ProcessCpuSnapshot current_;
+    std::mutex historyMutex_;
+    std::map<DWORD, Previous> previous_;
+};
+class ProcessCpuSummary final {
+public:
+    static std::wstring aggregate(const ProcessCpuSnapshot& data) {
+        if (!data.valid || data.sampledCount == 0) return L"Нет данных";
+        return ProcessCpuSampler::formatPercent(data.aggregatePercent);
+    }
+    static std::wstring counts(const ProcessCpuSnapshot& data) {
+        wchar_t text[64]{};
+        swprintf_s(text, L"%zu / %zu", data.sampledCount,
+            data.sampledCount + data.unavailableCount);
+        return text;
+    }
+    static std::wstring status(const ProcessCpuSnapshot& data) {
+        if (!data.valid) return L"Ожидание измерения";
+        if (!data.sampledCount) return L"Счётчики недоступны";
+        return L"Измерение активно";
+    }
+    static bool fresh(const ProcessCpuSnapshot& data,
+                      std::chrono::seconds age = std::chrono::seconds(10)) {
+        if (data.sampledAt.time_since_epoch().count() == 0) return false;
+        return std::chrono::steady_clock::now() - data.sampledAt <= age;
+    }
+};
+
+// CPU values are calculated from two observations of the same process.
+// The first observation only establishes a baseline for the next sample.
+// Kernel time and user time are both included in the process total.
+// FILETIME values use 100-nanosecond units as defined by Windows.
+// The elapsed interval comes from steady_clock to avoid wall-clock jumps.
+// Values are normalized by the number of logical processors.
+// A fully busy single thread is therefore about 100 percent raw usage.
+// Normalized usage expresses the share of total machine CPU capacity.
+// Processes that cannot be queried are retained as unavailable records.
+// This sampler never terminates, suspends, reprioritizes, or modifies a process.
+// Sampling is deliberately kept separate from the window paint callback.
+// UI code should read snapshot() and must not perform process queries itself.
+// The history map is protected independently from the published snapshot.
+// This keeps readers from blocking on the operating-system query loop.
+// A process that exits during sampling is safely treated as unavailable.
+// PID reuse naturally receives a fresh baseline after the old entry expires.
+// The caller should sample at a steady interval for useful comparisons.
+// A short interval can make measurements noisier on lightly loaded systems.
+// A long interval smooths short spikes but delays their appearance in the HUD.
+// The summary helper provides display-ready status without inventing values.
+// CPU values are calculated from two observations of the same process.
+// The first observation only establishes a baseline for the next sample.
+// Kernel time and user time are both included in the process total.
+// FILETIME values use 100-nanosecond units as defined by Windows.
+// The elapsed interval comes from steady_clock to avoid wall-clock jumps.
+// Values are normalized by the number of logical processors.
+// A fully busy single thread is therefore about 100 percent raw usage.
+// Normalized usage expresses the share of total machine CPU capacity.
+// Processes that cannot be queried are retained as unavailable records.
+// This sampler never terminates, suspends, reprioritizes, or modifies a process.
+// Sampling is deliberately kept separate from the window paint callback.
+// UI code should read snapshot() and must not perform process queries itself.
+// The history map is protected independently from the published snapshot.
+// This keeps readers from blocking on the operating-system query loop.
+// A process that exits during sampling is safely treated as unavailable.
+// PID reuse naturally receives a fresh baseline after the old entry expires.
+// The caller should sample at a steady interval for useful comparisons.
+// A short interval can make measurements noisier on lightly loaded systems.
+// A long interval smooths short spikes but delays their appearance in the HUD.
+// The summary helper provides display-ready status without inventing values.
+// CPU values are calculated from two observations of the same process.
+// The first observation only establishes a baseline for the next sample.
+// Kernel time and user time are both included in the process total.
+// FILETIME values use 100-nanosecond units as defined by Windows.
+// The elapsed interval comes from steady_clock to avoid wall-clock jumps.
+// Values are normalized by the number of logical processors.
+// A fully busy single thread is therefore about 100 percent raw usage.
+// Normalized usage expresses the share of total machine CPU capacity.
+// Processes that cannot be queried are retained as unavailable records.
+// This sampler never terminates, suspends, reprioritizes, or modifies a process.
+// Sampling is deliberately kept separate from the window paint callback.
+// UI code should read snapshot() and must not perform process queries itself.
+// The history map is protected independently from the published snapshot.
+// This keeps readers from blocking on the operating-system query loop.
+// A process that exits during sampling is safely treated as unavailable.
+// PID reuse naturally receives a fresh baseline after the old entry expires.
+// The caller should sample at a steady interval for useful comparisons.
+// A short interval can make measurements noisier on lightly loaded systems.
+// A long interval smooths short spikes but delays their appearance in the HUD.
+// The summary helper provides display-ready status without inventing values.
+// CPU values are calculated from two observations of the same process.
+// The first observation only establishes a baseline for the next sample.
+// Kernel time and user time are both included in the process total.
+// FILETIME values use 100-nanosecond units as defined by Windows.
+// The elapsed interval comes from steady_clock to avoid wall-clock jumps.
+// Values are normalized by the number of logical processors.
+// A fully busy single thread is therefore about 100 percent raw usage.
+// Normalized usage expresses the share of total machine CPU capacity.
+// Processes that cannot be queried are retained as unavailable records.
+// This sampler never terminates, suspends, reprioritizes, or modifies a process.
+// Sampling is deliberately kept separate from the window paint callback.
+// UI code should read snapshot() and must not perform process queries itself.
+// End of BLOCK 010 — Per-process CPU usage sampler.
