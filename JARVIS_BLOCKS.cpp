@@ -1347,6 +1347,106 @@ private:
 
 // End of BLOCK 014 — Centered half-screen desktop HUD layout.
 
+// ============================================================================
+// BLOCK 016 — Window transparency and desktop click-through mode
+// ============================================================================
+constexpr int kHudClickThroughHotkeyId = 0x4A16;
+
+class HudWindowBehavior final {
+public:
+    static constexpr int kDefaultOpacity = 92;
+    static constexpr int kMinimumOpacity = 35;
+    static constexpr int kMaximumOpacity = 100;
+
+    static int loadOpacity(const Config& config) noexcept {
+        return clampOpacity(
+            config.readInt(L"Window", L"Opacity", kDefaultOpacity));
+    }
+
+    static bool loadClickThrough(const Config& config) noexcept {
+        return config.readInt(L"Window", L"ClickThrough", 0) != 0;
+    }
+
+    static bool applyOpacity(HWND window, int percent) noexcept {
+        if (!window || !IsWindow(window)) return false;
+        const int safePercent = clampOpacity(percent);
+        const BYTE alpha = static_cast<BYTE>(
+            (safePercent * 255 + 50) / 100);
+        if (!SetLayeredWindowAttributes(
+                window, 0, alpha, LWA_ALPHA)) {
+            Logger::instance().write(
+                LogLevel::Warning,
+                L"Unable to apply HUD window opacity.");
+            return false;
+        }
+        return true;
+    }
+
+    static bool applyClickThrough(HWND window, bool enabled) noexcept {
+        if (!window || !IsWindow(window)) return false;
+
+        const LONG_PTR add = enabled
+            ? static_cast<LONG_PTR>(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
+            : 0;
+        const LONG_PTR remove = enabled
+            ? 0
+            : static_cast<LONG_PTR>(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+
+        SetLastError(ERROR_SUCCESS);
+        const LONG_PTR previous =
+            GetWindowLongPtrW(window, GWL_EXSTYLE);
+        if (previous == 0 && GetLastError() != ERROR_SUCCESS)
+            return false;
+
+        const LONG_PTR desired = (previous | add) & ~remove;
+        if (desired != previous) {
+            SetLastError(ERROR_SUCCESS);
+            const LONG_PTR result = SetWindowLongPtrW(
+                window, GWL_EXSTYLE, desired);
+            if (result == 0 && GetLastError() != ERROR_SUCCESS)
+                return false;
+
+            SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        return true;
+    }
+
+    static bool initialize(HWND window, const Config& config,
+                           bool& clickThrough, int& opacity) noexcept {
+        if (!window || !IsWindow(window)) return false;
+
+        LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+        if ((style & WS_EX_LAYERED) == 0) {
+            SetLastError(ERROR_SUCCESS);
+            SetWindowLongPtrW(
+                window, GWL_EXSTYLE, style | WS_EX_LAYERED);
+            if (GetLastError() != ERROR_SUCCESS) return false;
+        }
+
+        opacity = loadOpacity(config);
+        clickThrough = loadClickThrough(config);
+        const bool alphaApplied = applyOpacity(window, opacity);
+        const bool inputApplied =
+            applyClickThrough(window, clickThrough);
+
+        if (!alphaApplied || !inputApplied) {
+            Logger::instance().write(
+                LogLevel::Warning,
+                L"Some desktop window effects could not be enabled.");
+        }
+        return alphaApplied && inputApplied;
+    }
+
+    static int clampOpacity(int value) noexcept {
+        return std::clamp(
+            value, kMinimumOpacity, kMaximumOpacity);
+    }
+};
+
+// End of BLOCK 016 — Window transparency and desktop click-through mode.
+
 class Application final {
 public:
     int run(HINSTANCE instance, int showCommand) {
@@ -1430,6 +1530,27 @@ public:
     }
 
 private:
+    void toggleClickThrough(HWND window) {
+        const bool requested = !clickThrough_;
+        if (!HudWindowBehavior::applyClickThrough(window, requested)) {
+            Logger::instance().write(
+                LogLevel::Warning,
+                L"Click-through mode change failed.");
+            return;
+        }
+
+        clickThrough_ = requested;
+        config_->writeInt(
+            L"Window", L"ClickThrough",
+            clickThrough_ ? 1 : 0);
+        Logger::instance().write(
+            LogLevel::Info,
+            clickThrough_
+                ? L"Click-through enabled. Press Ctrl+Alt+F8 to interact."
+                : L"Click-through disabled. HUD accepts mouse input.");
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
     static std::wstring executableDirectory() {
         wchar_t path[MAX_PATH]{};
         GetModuleFileNameW(nullptr, path, MAX_PATH);
@@ -1482,6 +1603,13 @@ private:
             this);
 
         if (!context_.mainWindow) return false;
+
+        HudWindowBehavior::initialize(
+            context_.mainWindow, *config_,
+            clickThrough_, opacityPercent_);
+        RegisterHotKey(
+            context_.mainWindow, kHudClickThroughHotkeyId,
+            MOD_CONTROL | MOD_ALT, VK_F8);
 
         ShowWindow(context_.mainWindow, showCommand);
         UpdateWindow(context_.mainWindow);
@@ -1536,11 +1664,6 @@ private:
             DestroyWindow(window);
             return 0;
 
-        case WM_DESTROY:
-            context_.running = false;
-            PostQuitMessage(0);
-            return 0;
-
         case WM_PAINT:
             HudRenderer::paint(window, telemetrySnapshot_, gpu_.Snapshot(), temperatureSnapshot_);
             return 0;
@@ -1548,6 +1671,19 @@ private:
         case WM_DISPLAYCHANGE:
             DesktopHudLayout::apply(window, *config_);
             InvalidateRect(window, nullptr, FALSE);
+            return 0;
+
+        case WM_HOTKEY:
+            if (wParam == kHudClickThroughHotkeyId) {
+                toggleClickThrough(window);
+                return 0;
+            }
+            break;
+
+        case WM_DESTROY:
+            UnregisterHotKey(window, kHudClickThroughHotkeyId);
+            context_.running = false;
+            PostQuitMessage(0);
             return 0;
 
         case WM_ERASEBKGND:
@@ -1574,6 +1710,8 @@ private:
     std::mutex gpuWaitMutex_;
     std::condition_variable gpuWait_;
     std::chrono::steady_clock::time_point lastTelemetrySample_{};
+    bool clickThrough_ = false;
+    int opacityPercent_ = HudWindowBehavior::kDefaultOpacity;
     std::unique_ptr<Config> config_;
     std::chrono::steady_clock::time_point lastTick_{};
 };
