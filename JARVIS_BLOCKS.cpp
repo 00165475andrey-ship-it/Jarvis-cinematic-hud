@@ -1113,13 +1113,15 @@ private:
         }
     }
 
-    static void drawReferenceReactor(Gdiplus::Graphics& g) {
+    // BLOCK 024 — Landscape 16:9 reference dashboard composition.
+    static void drawReferenceReactor(
+        Gdiplus::Graphics& g, const Gdiplus::RectF& area) {
         const HudThemePalette p = sharedHudThemeController().palette();
-        const Gdiplus::RectF area(480, 112, 640, 575);
         ThemeSurfaceRenderer::fillPanel(g, area, p, 18.0f);
-        const float cx = 800.0f;
-        const float cy = 365.0f;
-        const float radius = 172.0f;
+        const float cx = area.X + area.Width * 0.5f;
+        const float cy = area.Y + area.Height * 0.49f;
+        const float radius = std::min(area.Width * 0.29f,
+                                      area.Height * 0.32f);
         Gdiplus::Pen outer(p.glow.withAlpha(80).gdiplus(), 2.0f);
         Gdiplus::Pen ring(p.accent.withAlpha(220).gdiplus(), 3.0f);
         Gdiplus::Pen inner(p.borderBright.withAlpha(190).gdiplus(), 1.5f);
@@ -1137,9 +1139,10 @@ private:
         Gdiplus::SolidBrush center(p.glow.withAlpha(235).gdiplus());
         g.FillEllipse(&core, cx-72, cy-72, 144, 144);
         g.FillEllipse(&center, cx-13, cy-13, 26, 26);
-        drawText(g, L"J.A.R.V.I.S.", 738, 565, 18, p.textPrimary, true);
-        drawText(g, L"ЦЕНТРАЛЬНОЕ ЯДРО СИСТЕМЫ", 710, 590, 9,
-                 p.textMuted);
+        drawText(g, L"J.A.R.V.I.S.", cx-62, area.GetBottom()-74,
+                 18, p.textPrimary, true);
+        drawText(g, L"ЦЕНТРАЛЬНОЕ ЯДРО СИСТЕМЫ",
+                 cx-91, area.GetBottom()-47, 9, p.textMuted);
     }
 
     static void drawReferenceDashboard(
@@ -1148,70 +1151,121 @@ private:
         const std::vector<GpuInfo>& gpus,
         const std::vector<TemperatureReading>& temperatures) {
         const HudThemePalette p = sharedHudThemeController().palette();
-        drawReferencePanel(g, Gdiplus::RectF(18, 112, 430, 420),
-                           L"СИСТЕМНЫЕ РЕСУРСЫ");
+
+        // The design canvas is landscape 16:9 (1600 x 900). Three columns
+        // share one content row; utility areas align along the lower edge.
+        constexpr float leftX = 18.0f;
+        constexpr float leftW = 420.0f;
+        constexpr float centerX = 454.0f;
+        constexpr float centerW = 690.0f;
+        constexpr float rightX = 1150.0f;
+        constexpr float rightW = 432.0f;
+        constexpr float contentY = 108.0f;
+
+        drawReferencePanel(g, Gdiplus::RectF(
+            leftX, contentY, leftW, 400.0f), L"СИСТЕМНЫЕ РЕСУРСЫ");
+
         wchar_t cpu[32]=L"—", ram[32]=L"—", disk[32]=L"—", gpu[32]=L"—";
-        if (telemetry.cpuAvailable) swprintf_s(cpu,L"%.0f%%",telemetry.cpuPercent);
+        if (telemetry.cpuAvailable)
+            swprintf_s(cpu,L"%.0f%%",telemetry.cpuPercent);
         if (telemetry.memoryAvailable && telemetry.memoryTotalBytes)
-            swprintf_s(ram,L"%.0f%%",100.0*telemetry.memoryUsedBytes/telemetry.memoryTotalBytes);
+            swprintf_s(ram,L"%.0f%%",
+                100.0*telemetry.memoryUsedBytes/telemetry.memoryTotalBytes);
         if (telemetry.diskAvailable && telemetry.diskTotalBytes)
-            swprintf_s(disk,L"%.0f%%",100.0*(telemetry.diskTotalBytes-telemetry.diskFreeBytes)/telemetry.diskTotalBytes);
+            swprintf_s(disk,L"%.0f%%",
+                100.0*(telemetry.diskTotalBytes-telemetry.diskFreeBytes)/
+                telemetry.diskTotalBytes);
         const GpuInfo* adapter=gpus.empty()?nullptr:&gpus.front();
-        if (adapter && adapter->available) swprintf_s(gpu,L"%.0f%%",adapter->usagePercent);
-        drawReferenceMetric(g,30,151,405,L"CPU",cpu,L"Загрузка процессора",
-                            telemetry.cpuAvailable?telemetry.cpuPercent:-1.0f,0);
-        drawReferenceMetric(g,30,216,405,L"RAM",ram,
-            telemetry.memoryAvailable?formatBytes(telemetry.memoryUsedBytes).c_str():L"Нет данных",
-            telemetry.memoryAvailable?100.0f*telemetry.memoryUsedBytes/telemetry.memoryTotalBytes:-1.0f,1);
-        drawReferenceMetric(g,30,281,405,L"GPU",gpu,
+        if (adapter && adapter->available)
+            swprintf_s(gpu,L"%.0f%%",adapter->usagePercent);
+
+        drawReferenceMetric(g,leftX+12,contentY+48,leftW-24,L"CPU",cpu,
+            L"Загрузка процессора",
+            telemetry.cpuAvailable?telemetry.cpuPercent:-1.0f,0);
+        drawReferenceMetric(g,leftX+12,contentY+126,leftW-24,L"RAM",ram,
+            telemetry.memoryAvailable
+                ?formatBytes(telemetry.memoryUsedBytes).c_str():L"Нет данных",
+            telemetry.memoryAvailable && telemetry.memoryTotalBytes
+                ?100.0f*telemetry.memoryUsedBytes/telemetry.memoryTotalBytes
+                :-1.0f,1);
+        drawReferenceMetric(g,leftX+12,contentY+204,leftW-24,L"GPU",gpu,
             adapter?adapter->name.c_str():L"Адаптер не обнаружен",
             adapter&&adapter->available?adapter->usagePercent:-1.0f,2);
-        drawReferenceMetric(g,30,346,405,L"C:",disk,
-            telemetry.diskAvailable?L"Использование системного диска":L"Нет данных",
-            telemetry.diskAvailable?100.0f*(telemetry.diskTotalBytes-telemetry.diskFreeBytes)/telemetry.diskTotalBytes:-1.0f,3);
+        drawReferenceMetric(g,leftX+12,contentY+282,leftW-24,L"C:",disk,
+            telemetry.diskAvailable
+                ?L"Использование системного диска":L"Нет данных",
+            telemetry.diskAvailable && telemetry.diskTotalBytes
+                ?100.0f*(telemetry.diskTotalBytes-telemetry.diskFreeBytes)/
+                    telemetry.diskTotalBytes
+                :-1.0f,3);
 
-        drawReferenceReactor(g);
-        drawReferencePanel(g, Gdiplus::RectF(1150,112,432,140),
-                           L"ТЕМПЕРАТУРЫ");
+        drawReferenceReactor(g, Gdiplus::RectF(
+            centerX, contentY, centerW, 567.0f));
+
+        drawReferencePanel(g, Gdiplus::RectF(
+            rightX, contentY, rightW, 165.0f), L"ТЕМПЕРАТУРЫ");
         if (temperatures.empty()) {
-            drawText(g,L"Датчики не предоставлены Windows",1170,164,9,p.textMuted);
+            drawText(g,L"Датчики не предоставлены Windows",
+                     rightX+20,contentY+62,9,p.textMuted);
         } else {
-            const std::size_t count=std::min<std::size_t>(temperatures.size(),3);
+            const std::size_t count =
+                std::min<std::size_t>(temperatures.size(),3);
             for(std::size_t i=0;i<count;++i) {
                 wchar_t line[160]{};
                 swprintf_s(line,L"%ls   %.1f °C",
                     temperatures[i].sensor.c_str(),temperatures[i].celsius);
-                drawText(g,line,1170,158+static_cast<float>(i)*25,10,p.textSecondary);
+                drawText(g,line,rightX+20,contentY+55+
+                    static_cast<float>(i)*27,10,p.textSecondary);
             }
         }
 
-        drawReferencePanel(g, Gdiplus::RectF(1150,264,432,120), L"СЕТЬ");
+        const float networkY = contentY + 175.0f;
+        drawReferencePanel(g, Gdiplus::RectF(
+            rightX, networkY, rightW, 165.0f), L"СЕТЬ");
         const std::wstring receive = telemetry.networkAvailable
             ? formatRate(telemetry.receiveBytesPerSecond) : L"—";
         const std::wstring send = telemetry.networkAvailable
             ? formatRate(telemetry.sendBytesPerSecond) : L"—";
-        drawText(g,(L"↓  "+receive).c_str(),1170,316,12,p.textSecondary,true);
-        drawText(g,(L"↑  "+send).c_str(),1370,316,12,p.textSecondary,true);
+        drawText(g,(L"↓  "+receive).c_str(),rightX+20,networkY+62,
+                 12,p.textSecondary,true);
+        drawText(g,(L"↑  "+send).c_str(),rightX+20,networkY+96,
+                 12,p.textSecondary,true);
 
-        drawReferencePanel(g, Gdiplus::RectF(1150,396,432,136), L"ЭНЕРГИЯ");
+        const float controlY = contentY + 350.0f;
+        drawReferencePanel(g, Gdiplus::RectF(
+            rightX, controlY, rightW, 217.0f), L"ЭНЕРГИЯ И УПРАВЛЕНИЕ");
         SYSTEM_POWER_STATUS power{};
         if(GetSystemPowerStatus(&power)) {
             if(power.BatteryLifePercent!=255) {
                 wchar_t battery[64]{};
-                swprintf_s(battery,L"Заряд батареи: %u%%",power.BatteryLifePercent);
-                drawText(g,battery,1170,449,12,p.textPrimary,true);
+                swprintf_s(battery,L"Заряд батареи: %u%%",
+                           power.BatteryLifePercent);
+                drawText(g,battery,rightX+20,controlY+58,
+                         12,p.textPrimary,true);
             } else {
-                drawText(g,L"Заряд батареи: нет данных",1170,449,10,p.textMuted);
+                drawText(g,L"Заряд батареи: нет данных",
+                         rightX+20,controlY+58,10,p.textMuted);
             }
             drawText(g,power.ACLineStatus==1?L"Питание от сети":
-                (power.ACLineStatus==0?L"Работа от батареи":L"Источник питания неизвестен"),
-                1170,478,9,p.textSecondary);
+                (power.ACLineStatus==0?L"Работа от батареи":
+                 L"Источник питания неизвестен"),
+                rightX+20,controlY+87,9,p.textSecondary);
         } else {
-            drawText(g,L"Состояние питания недоступно",1170,449,9,p.textMuted);
+            drawText(g,L"Состояние питания недоступно",
+                     rightX+20,controlY+58,9,p.textMuted);
         }
+        drawText(g,L"Настройки",rightX+20,controlY+139,
+                 10,p.textPrimary,true);
+        drawText(g,L"Голосовой модуль",rightX+145,controlY+139,
+                 10,p.textPrimary);
+        drawText(g,L"Выключение",rightX+300,controlY+139,
+                 9,p.textPrimary);
+        drawText(g,(L"Тема: "+HudThemeRuntimeBridge::currentThemeLabel()).c_str(),
+                 rightX+20,controlY+174,9,p.textMuted);
 
-        drawReferencePanel(g,Gdiplus::RectF(18,548,430,220),
-                           L"АКТИВНЫЕ ПРОЦЕССЫ");
+        // Process list sits below the resource meters, not in a side column.
+        drawReferencePanel(g, Gdiplus::RectF(
+            leftX, 520.0f, leftW, 155.0f), L"АКТИВНЫЕ ПРОЦЕССЫ");
         HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
         if(snapshot!=INVALID_HANDLE_VALUE) {
             PROCESSENTRY32W entry{};
@@ -1220,33 +1274,30 @@ private:
             if(Process32FirstW(snapshot,&entry)) {
                 do {
                     if(entry.th32ProcessID!=0) {
-                        drawText(g,entry.szExeFile,32,590+row*29,9,p.textSecondary);
+                        drawText(g,entry.szExeFile,leftX+14,
+                            562.0f+row*23.0f,9,p.textSecondary);
                         wchar_t pid[32]{};
                         swprintf_s(pid,L"PID %lu",entry.th32ProcessID);
-                        drawText(g,pid,330,590+row*29,8,p.textMuted);
-                        if(++row>=5) break;
+                        drawText(g,pid,leftX+330,
+                            562.0f+row*23.0f,8,p.textMuted);
+                        if(++row>=4) break;
                     }
                 } while(Process32NextW(snapshot,&entry));
             }
             CloseHandle(snapshot);
         }
-        drawReferencePanel(g,Gdiplus::RectF(480,710,640,58),
-                           L"J.A.R.V.I.S. ONLINE");
+
+        // One horizontal status strip completes the composition.
+        drawReferencePanel(g, Gdiplus::RectF(
+            centerX, 690.0f, centerW, 85.0f), L"J.A.R.V.I.S. ONLINE");
         drawText(g,L"Система работает в штатном режиме",
-                 660,740,10,p.textSecondary);
-        drawReferencePanel(g,Gdiplus::RectF(1150,548,432,220),
-                           L"УПРАВЛЕНИЕ");
-        drawText(g,L"Настройки",1175,604,11,p.textPrimary);
-        drawText(g,L"Голосовой модуль",1290,604,11,p.textPrimary);
-        drawText(g,L"Выключение",1450,604,11,p.textPrimary);
-        drawText(g,L"Тема: "+HudThemeRuntimeBridge::currentThemeLabel(),
-                 1175,650,10,p.textMuted);
-        drawText(g,L"Показатели без доступа Windows не подменяются.",
-                 1175,700,8,p.textMuted);
+            centerX+centerW*0.5f-112.0f,741.0f,10,p.textSecondary);
+        drawText(g,L"16:9  •  ГОРИЗОНТАЛЬНЫЙ РЕЖИМ",
+            centerX+centerW*0.5f-104.0f,758.0f,7,p.textMuted);
+
         (void)width;
         (void)height;
     }
-
     static void drawDashboard(Gdiplus::Graphics& g, int width, int height,
                               const TelemetrySnapshot& telemetry, const std::vector<GpuInfo>& gpus, const std::vector<TemperatureReading>& temperatures) {
         if (width < 700 || height < 420) {
