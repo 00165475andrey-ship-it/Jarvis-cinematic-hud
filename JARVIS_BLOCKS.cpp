@@ -1169,12 +1169,13 @@ private:
             int row=0;
             if(Process32FirstW(snapshot,&entry)) {
                 do {
-                    if(entry.th32ProcessID==0) continue;
-                    drawText(g,entry.szExeFile,32,590+row*29,9,p.textSecondary);
-                    wchar_t pid[32]{};
-                    swprintf_s(pid,L"PID %lu",entry.th32ProcessID);
-                    drawText(g,pid,330,590+row*29,8,p.textMuted);
-                    if(++row>=5) break;
+                    if(entry.th32ProcessID!=0) {
+                        drawText(g,entry.szExeFile,32,590+row*29,9,p.textSecondary);
+                        wchar_t pid[32]{};
+                        swprintf_s(pid,L"PID %lu",entry.th32ProcessID);
+                        drawText(g,pid,330,590+row*29,8,p.textMuted);
+                        if(++row>=5) break;
+                    }
                 } while(Process32NextW(snapshot,&entry));
             }
             CloseHandle(snapshot);
