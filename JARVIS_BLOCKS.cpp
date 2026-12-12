@@ -4365,6 +4365,65 @@ private:
     bool initialized_ = false;
 };
 
+
+class HudThemeDiagnostics final {
+public:
+    struct Report final {
+        HudTheme theme = HudTheme::Jarvis;
+        float textContrast = 0.0f;
+        float borderContrast = 0.0f;
+        bool readableText = false;
+        bool visibleBorder = false;
+        bool texturedSurface = false;
+        bool sketchTreatment = false;
+    };
+
+    static Report inspect(HudTheme theme) noexcept {
+        const HudThemePalette palette = HudThemeManager::palette(theme);
+        Report report;
+        report.theme = theme;
+        report.textContrast = HudThemeManager::contrastRatio(
+            palette.textPrimary, palette.panel);
+        report.borderContrast = HudThemeManager::contrastRatio(
+            palette.borderBright, palette.panel);
+        report.readableText = report.textContrast >= 4.5f;
+        report.visibleBorder = report.borderContrast >= 1.5f;
+        report.texturedSurface = palette.textured;
+        report.sketchTreatment = palette.sketchLines;
+        return report;
+    }
+
+    static std::array<Report, HudThemeManager::kThemeCount>
+    inspectAll() noexcept {
+        std::array<Report, HudThemeManager::kThemeCount> reports{};
+        for (int i = 0; i < HudThemeManager::kThemeCount; ++i) {
+            reports[static_cast<std::size_t>(i)] =
+                inspect(HudThemeManager::fromIndex(i));
+        }
+        return reports;
+    }
+
+    static std::wstring_view statusText(const Report& report) noexcept {
+        if (!report.readableText) return L"Нужна настройка контраста";
+        if (!report.visibleBorder) return L"Слабая видимость границ";
+        return L"Палитра прошла проверку";
+    }
+
+    static HudColor recommendedText(
+        const HudColor& surface) noexcept {
+        return HudThemeManager::contrastText(surface);
+    }
+
+    static bool validPalette(const HudThemePalette& palette) noexcept {
+        return palette.lineThickness >= 0.5f &&
+               palette.lineThickness <= 4.0f &&
+               palette.glowStrength >= 0.0f &&
+               palette.glowStrength <= 3.0f &&
+               palette.glassBlurStrength >= 0.0f &&
+               palette.glassBlurStrength <= 1.0f;
+    }
+};
+
 } // namespace jarvis
 // End of BLOCK 019 — Persistent theme selection controller.
 // ============================================================================
