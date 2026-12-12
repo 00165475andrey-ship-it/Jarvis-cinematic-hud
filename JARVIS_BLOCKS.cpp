@@ -725,6 +725,7 @@ struct HudCanvasTransform final {
 
 class HudThemeRuntimeBridge final {
 public:
+    static constexpr int kThemeCount = 4;
     static void initialize(const Config& config);
     static bool ready() noexcept;
     static bool selectTheme(const Config& config, int index);
@@ -1661,7 +1662,7 @@ private:
 
     static void registerThemeHotkeys(HWND window) noexcept {
         if (!window) return;
-        for (int index = 0; index < HudThemeManager::kThemeCount; ++index) {
+        for (int index = 0; index < HudThemeRuntimeBridge::kThemeCount; ++index) {
             RegisterHotKey(window, 0x5101 + index,
                            MOD_CONTROL | MOD_ALT,
                            static_cast<UINT>('1' + index));
@@ -1670,7 +1671,7 @@ private:
 
     static void unregisterThemeHotkeys(HWND window) noexcept {
         if (!window) return;
-        for (int index = 0; index < HudThemeManager::kThemeCount; ++index)
+        for (int index = 0; index < HudThemeRuntimeBridge::kThemeCount; ++index)
             UnregisterHotKey(window, 0x5101 + index);
     }
 
@@ -4683,6 +4684,8 @@ public:
 
 
 
+namespace jarvis {
+
 class HudThemePreview final {
 public:
     static HudThemePalette paletteFor(int index) noexcept {
@@ -4738,6 +4741,8 @@ public:
         return true;
     }
 };
+
+} // namespace jarvis
 
 // End of BLOCK 020 — Four themes are now used by the live HUD surfaces.
 // ============================================================================
