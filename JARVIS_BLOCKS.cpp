@@ -761,6 +761,9 @@ public:
     static void drawReactorPanel(Gdiplus::Graphics& graphics);
     static void drawUtilityPanel(Gdiplus::Graphics& graphics,
                                  const Gdiplus::RectF& bounds);
+    static void drawDashboardHeader(Gdiplus::Graphics& graphics,
+                                    const wchar_t* clock,
+                                    const wchar_t* date);
 };
 
 class HudRenderer final {
@@ -1048,10 +1051,12 @@ private:
             g.FillRectangle(&sidebar, 0, 0, 188, 900);
             g.DrawLine(&sideLine, 188, 0, 188, 900);
         }
-        drawText(g, L"J.A.R.V.I.S.", 22, 25, 21,
-                 color(255, 95, 220, 255), true);
-        drawText(g, L"DESKTOP INTELLIGENCE", 23, 54, 8,
-                 color(155, 95, 170, 195));
+        if (!HudThemeRuntimeBridge::ready()) {
+            drawText(g, L"J.A.R.V.I.S.", 22, 25, 21,
+                     color(255, 95, 220, 255), true);
+            drawText(g, L"DESKTOP INTELLIGENCE", 23, 54, 8,
+                     color(155, 95, 170, 195));
+        }
         drawNavItem(g, 18, 105, L"Главная", true);
         drawNavItem(g, 18, 148, L"Системы", false);
         drawNavItem(g, 18, 191, L"Приложения", false);
@@ -1063,20 +1068,19 @@ private:
 
         Gdiplus::Pen sidebarRule(color(75, 35, 115, 155), 1.0f);
         g.DrawLine(&sidebarRule, 20, 475, 168, 475);
-        drawText(g, L"СОСТОЯНИЕ", 24, 495, 9,
-                 color(150, 95, 165, 185), true);
-        drawText(g, L"Ядро интерфейса", 24, 520, 10,
-                 color(210, 155, 205, 225));
-        drawText(g, L"Активно", 24, 540, 9,
-                 color(230, 80, 220, 175));
-        drawText(g, L"Стиль: J.A.R.V.I.S.", 24, 850, 9,
-                 color(155, 105, 165, 190));
+        if (!HudThemeRuntimeBridge::ready()) {
+            drawText(g, L"СОСТОЯНИЕ", 24, 495, 9,
+                     color(150, 95, 165, 185), true);
+            drawText(g, L"Ядро интерфейса", 24, 520, 10,
+                     color(210, 155, 205, 225));
+            drawText(g, L"Активно", 24, 540, 9,
+                     color(230, 80, 220, 175));
+            drawText(g, L"Стиль: J.A.R.V.I.S.", 24, 850, 9,
+                     color(155, 105, 165, 190));
+
+        }
 
         // Header and live local clock
-        drawText(g, L"ЦЕНТР УПРАВЛЕНИЯ", 220, 26, 17,
-                 color(245, 185, 225, 245), true);
-        drawText(g, L"Мониторинг системы и быстрый доступ к модулям",
-                 222, 53, 10, color(155, 105, 165, 190));
         SYSTEMTIME now{};
         GetLocalTime(&now);
         wchar_t clock[32]{};
@@ -1085,13 +1089,20 @@ private:
                    now.wHour, now.wMinute, now.wSecond);
         swprintf_s(date, L"%02u.%02u.%04u",
                    now.wDay, now.wMonth, now.wYear);
-        drawText(g, clock, 1330, 22, 25,
-                 color(250, 175, 235, 255), true);
-        drawText(g, date, 1360, 55, 9,
-                 color(160, 115, 175, 200));
-
-        Gdiplus::Pen headerRule(color(105, 35, 145, 190), 1.0f);
-        g.DrawLine(&headerRule, 218, 82, 1565, 82);
+        if (HudThemeRuntimeBridge::ready()) {
+            HudThemeRuntimeBridge::drawDashboardHeader(g, clock, date);
+        } else {
+            drawText(g, L"ЦЕНТР УПРАВЛЕНИЯ", 220, 26, 17,
+                     color(245, 185, 225, 245), true);
+            drawText(g, L"Мониторинг системы и быстрый доступ к модулям",
+                     222, 53, 10, color(155, 105, 165, 190));
+            drawText(g, clock, 1330, 22, 25,
+                     color(250, 175, 235, 255), true);
+            drawText(g, date, 1360, 55, 9,
+                     color(160, 115, 175, 200));
+            Gdiplus::Pen headerRule(color(105, 35, 145, 190), 1.0f);
+            g.DrawLine(&headerRule, 218, 82, 1565, 82);
+        }
         HudThemeRuntimeBridge::drawThemeIndicator(g, 22.0f, 75.0f);
 
         // Six telemetry cards. The telemetry provider will populate them later.
@@ -1173,12 +1184,19 @@ private:
                        L"Температуры и дополнительные датчики при поддержке", L"МОДУЛЬ");
 
         // Bottom utility zones
-        Gdiplus::SolidBrush bottomFill(color(145, 3, 17, 31));
-        Gdiplus::Pen bottomBorder(color(95, 25, 110, 150), 1.0f);
-        g.FillRectangle(&bottomFill, 220, 615, 860, 235);
-        g.DrawRectangle(&bottomBorder, 220, 615, 860, 235);
-        g.FillRectangle(&bottomFill, 1100, 615, 440, 235);
-        g.DrawRectangle(&bottomBorder, 1100, 615, 440, 235);
+        if (HudThemeRuntimeBridge::ready()) {
+            HudThemeRuntimeBridge::drawUtilityPanel(
+                g, Gdiplus::RectF(220, 615, 860, 235));
+            HudThemeRuntimeBridge::drawUtilityPanel(
+                g, Gdiplus::RectF(1100, 615, 440, 235));
+        } else {
+            Gdiplus::SolidBrush bottomFill(color(145, 3, 17, 31));
+            Gdiplus::Pen bottomBorder(color(95, 25, 110, 150), 1.0f);
+            g.FillRectangle(&bottomFill, 220, 615, 860, 235);
+            g.DrawRectangle(&bottomBorder, 220, 615, 860, 235);
+            g.FillRectangle(&bottomFill, 1100, 615, 440, 235);
+            g.DrawRectangle(&bottomBorder, 1100, 615, 440, 235);
+        }
         drawText(g, L"ВИДЕОАДАПТЕРЫ", 240, 635, 11,
                  color(215, 145, 205, 230), true);
         if (gpus.empty()) {
@@ -4928,6 +4946,28 @@ void HudThemeRuntimeBridge::drawUtilityPanel(
     const HudThemePalette p = sharedHudThemeController().palette();
     ThemeSurfaceRenderer::fillPanel(graphics, bounds, p, false, 8.0f);
 }
+
+
+void HudThemeRuntimeBridge::drawDashboardHeader(
+    Gdiplus::Graphics& graphics, const wchar_t* clock,
+    const wchar_t* date) {
+    const HudThemePalette p = sharedHudThemeController().palette();
+    ThemeSurfaceRenderer::drawText(graphics, L"ЦЕНТР УПРАВЛЕНИЯ",
+        220, 26, 17, p.textPrimary, true);
+    ThemeSurfaceRenderer::drawText(graphics,
+        L"Мониторинг системы и быстрый доступ к модулям",
+        222, 53, 10, p.textMuted);
+    ThemeSurfaceRenderer::drawText(graphics, clock ? clock : L"--:--:--",
+        1330, 22, 25, p.textPrimary, true);
+    ThemeSurfaceRenderer::drawText(graphics, date ? date : L"--.--.----",
+        1360, 55, 9, p.textSecondary);
+    ThemeSurfaceRenderer::drawDivider(
+        graphics, 218, 82, 1565, 82, p, true);
+    const Gdiplus::RectF status(1480, 91, 76, 19);
+    ThemeSurfaceRenderer::drawPill(
+        graphics, status, p, L"ONLINE", p.success);
+}
+
 
 } // namespace jarvis
 // End of BLOCK 021 — Navigation and reactor surfaces follow the selected theme.
