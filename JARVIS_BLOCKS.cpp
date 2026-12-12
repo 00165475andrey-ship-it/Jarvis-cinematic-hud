@@ -330,9 +330,26 @@ static std::wstring formatRate(double rate) {
 // BLOCK 026 — Local IPv4 identity for the network status panel.
 struct NetworkIdentity final {
     std::wstring ipv4 = L"Не определён";
+    std::wstring gateway = L"Шлюз не определён";
     std::wstring adapter = L"Сетевой адаптер не найден";
     bool available = false;
 };
+
+static std::wstring formatIpv4Address(const SOCKADDR* socketAddress) {
+    if (!socketAddress || socketAddress->sa_family != AF_INET)
+        return {};
+    const auto* address =
+        reinterpret_cast<const SOCKADDR_IN*>(socketAddress);
+    const BYTE* octets = reinterpret_cast<const BYTE*>(
+        &address->sin_addr.S_un.S_addr);
+    wchar_t text[32]{};
+    swprintf_s(text, L"%u.%u.%u.%u",
+        static_cast<unsigned>(octets[0]),
+        static_cast<unsigned>(octets[1]),
+        static_cast<unsigned>(octets[2]),
+        static_cast<unsigned>(octets[3]));
+    return text;
+}
 
 static NetworkIdentity queryNetworkIdentity() {
     NetworkIdentity result;
@@ -375,24 +392,25 @@ static NetworkIdentity queryNetworkIdentity() {
                 continue;
             }
 
-            const auto* ipv4 = reinterpret_cast<const SOCKADDR_IN*>(
-                address->Address.lpSockaddr);
-            const BYTE* octets = reinterpret_cast<const BYTE*>(
-                &ipv4->sin_addr.S_un.S_addr);
-
-            if (octets[0] == 127 || octets[0] == 169 && octets[1] == 254)
+            const std::wstring candidate =
+                formatIpv4Address(address->Address.lpSockaddr);
+            if (candidate.empty() || candidate.rfind(L"127.", 0) == 0 ||
+                candidate.rfind(L"169.254.", 0) == 0) {
                 continue;
+            }
 
-            wchar_t text[32]{};
-            swprintf_s(text, L"%u.%u.%u.%u",
-                static_cast<unsigned>(octets[0]),
-                static_cast<unsigned>(octets[1]),
-                static_cast<unsigned>(octets[2]),
-                static_cast<unsigned>(octets[3]));
-
-            result.ipv4 = text;
+            result.ipv4 = candidate;
             result.adapter = adapter->FriendlyName
                 ? adapter->FriendlyName : L"Сетевой адаптер";
+
+            for (const IP_ADAPTER_GATEWAY_ADDRESS_LH* gateway =
+                     adapter->FirstGatewayAddress;
+                 gateway; gateway = gateway->Next) {
+                result.gateway =
+                    formatIpv4Address(gateway->Address.lpSockaddr);
+                if (!result.gateway.empty()) break;
+            }
+
             result.available = true;
             return result;
         }
@@ -1401,10 +1419,16 @@ private:
                  12,p.textSecondary,true);
         const NetworkIdentity networkIdentity = cachedNetworkIdentity();
         const std::wstring ipLine = networkIdentity.available
-            ? L"IP: " + networkIdentity.ipv4
-            : L"IP: не определён";
-        drawText(g, ipLine.c_str(), rightX+20, networkY+132,
-                 9, p.textMuted);
+            ? L"IPv4: " + networkIdentity.ipv4
+            : L"IPv4: не определён";
+        const std::wstring gatewayLine =
+            L"ШЛЮЗ: " + networkIdentity.gateway;
+        drawText(g, ipLine.c_str(), rightX+20, networkY+126,
+                 8, p.textMuted);
+        drawText(g, gatewayLine.c_str(), rightX+20, networkY+143,
+                 8, p.textMuted);
+        drawText(g, networkIdentity.adapter.c_str(),
+                 rightX+220, networkY+143, 7, p.textSecondary);
 
 
         const float controlY = contentY + 350.0f;
@@ -5500,4 +5524,8 @@ void HudThemeRuntimeBridge::drawDashboardHeader(
 
 // ============================================================================
 // End of BLOCK 026 — Local IPv4 identity in the network panel.
+// ============================================================================
+
+// ============================================================================
+// End of BLOCK 027 — Gateway and adapter details in the network panel.
 // ============================================================================
