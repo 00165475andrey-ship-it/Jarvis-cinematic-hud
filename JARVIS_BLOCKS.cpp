@@ -1446,10 +1446,49 @@ private:
                 drawText(g,L"Заряд батареи: нет данных",
                          rightX+20,controlY+58,10,p.textMuted);
             }
-            drawText(g,power.ACLineStatus==1?L"Питание от сети":
-                (power.ACLineStatus==0?L"Работа от батареи":
-                 L"Источник питания неизвестен"),
-                rightX+20,controlY+87,9,p.textSecondary);
+
+            const bool hasBattery = (power.BatteryFlag & 128) == 0;
+            const bool charging = (power.BatteryFlag & 8) != 0;
+            const wchar_t* powerState =
+                power.ACLineStatus==1
+                    ? (hasBattery && charging
+                        ? L"Питание от сети · батарея заряжается"
+                        : L"Питание от сети")
+                    : (power.ACLineStatus==0
+                        ? L"Работа от батареи"
+                        : L"Источник питания неизвестен");
+            drawText(g,powerState,rightX+20,controlY+87,
+                     9,p.textSecondary);
+
+            if (!hasBattery) {
+                drawText(g,L"Аккумулятор не обнаружен",
+                         rightX+20,controlY+116,9,p.textMuted);
+            } else if (power.BatteryLifeTime != 0xFFFFFFFF) {
+                const unsigned long minutes =
+                    power.BatteryLifeTime / 60;
+                wchar_t remaining[80]{};
+                swprintf_s(remaining,L"Осталось примерно: %lu ч %02lu мин",
+                    minutes / 60, minutes % 60);
+                drawText(g,remaining,rightX+20,controlY+116,
+                         9,p.textSecondary);
+            } else {
+                drawText(g,L"Оценка времени работы недоступна",
+                         rightX+20,controlY+116,9,p.textMuted);
+            }
+
+            if (hasBattery && (power.BatteryFlag & 4)) {
+                drawText(g,L"Уровень заряда критически низкий",
+                         rightX+20,controlY+145,9,p.warning);
+            } else if (hasBattery && (power.BatteryFlag & 2)) {
+                drawText(g,L"Низкий уровень заряда",
+                         rightX+20,controlY+145,9,p.warning);
+            } else if (hasBattery && charging) {
+                drawText(g,L"Состояние: зарядка",
+                         rightX+20,controlY+145,9,p.success);
+            } else {
+                drawText(g,L"Состояние аккумулятора: штатное",
+                         rightX+20,controlY+145,9,p.textMuted);
+            }
         } else {
             drawText(g,L"Состояние питания недоступно",
                      rightX+20,controlY+58,9,p.textMuted);
@@ -5528,4 +5567,10 @@ void HudThemeRuntimeBridge::drawDashboardHeader(
 
 // ============================================================================
 // End of BLOCK 027 — Gateway and adapter details in the network panel.
+// ============================================================================
+// BLOCK 028 — Battery state, charging status and estimated remaining runtime.
+// Adds a safe read-only view based on GetSystemPowerStatus; desktop systems
+// without a battery are identified separately from laptops with unknown data.
+// ============================================================================
+// End of BLOCK 028 — Expanded power and battery information.
 // ============================================================================
