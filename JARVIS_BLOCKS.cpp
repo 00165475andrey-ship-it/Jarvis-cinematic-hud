@@ -7,7 +7,9 @@
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include <winsock2.h>
 #include <windows.h>
+#include <ws2tcpip.h>
 #include <gdiplus.h>
 #include <string>
 #include <string_view>
@@ -232,6 +234,7 @@ private:
 
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "iphlpapi.lib")
+#pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "pdh.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "wbemuuid.lib")
@@ -321,6 +324,93 @@ static std::wstring formatRate(double rate) {
     if(kib>=1024.0) swprintf_s(b,L"%.1f МБ/с",kib/1024.0);
     else swprintf_s(b,L"%.0f КБ/с",kib);
     return b;
+}
+
+
+// BLOCK 026 — Local IPv4 identity for the network status panel.
+struct NetworkIdentity final {
+    std::wstring ipv4 = L"Не определён";
+    std::wstring adapter = L"Сетевой адаптер не найден";
+    bool available = false;
+};
+
+static NetworkIdentity queryNetworkIdentity() {
+    NetworkIdentity result;
+    ULONG bufferSize = 16 * 1024;
+    std::vector<BYTE> storage(bufferSize);
+    auto* adapters =
+        reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());
+
+    ULONG status = GetAdaptersAddresses(
+        AF_INET,
+        GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+            GAA_FLAG_SKIP_DNS_SERVER,
+        nullptr, adapters, &bufferSize);
+
+    if (status == ERROR_BUFFER_OVERFLOW) {
+        storage.resize(bufferSize);
+        adapters =
+            reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());
+        status = GetAdaptersAddresses(
+            AF_INET,
+            GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+                GAA_FLAG_SKIP_DNS_SERVER,
+            nullptr, adapters, &bufferSize);
+    }
+
+    if (status != NO_ERROR) return result;
+
+    for (const IP_ADAPTER_ADDRESSES* adapter = adapters;
+         adapter; adapter = adapter->Next) {
+        if (adapter->OperStatus != IfOperStatusUp ||
+            adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
+            continue;
+        }
+
+        for (const IP_ADAPTER_UNICAST_ADDRESS* address =
+                 adapter->FirstUnicastAddress;
+             address; address = address->Next) {
+            if (!address->Address.lpSockaddr ||
+                address->Address.lpSockaddr->sa_family != AF_INET) {
+                continue;
+            }
+
+            const auto* ipv4 = reinterpret_cast<const SOCKADDR_IN*>(
+                address->Address.lpSockaddr);
+            const BYTE* octets = reinterpret_cast<const BYTE*>(
+                &ipv4->sin_addr.S_un.S_addr);
+
+            if (octets[0] == 127 || octets[0] == 169 && octets[1] == 254)
+                continue;
+
+            wchar_t text[32]{};
+            swprintf_s(text, L"%u.%u.%u.%u",
+                static_cast<unsigned>(octets[0]),
+                static_cast<unsigned>(octets[1]),
+                static_cast<unsigned>(octets[2]),
+                static_cast<unsigned>(octets[3]));
+
+            result.ipv4 = text;
+            result.adapter = adapter->FriendlyName
+                ? adapter->FriendlyName : L"Сетевой адаптер";
+            result.available = true;
+            return result;
+        }
+    }
+    return result;
+}
+
+static NetworkIdentity cachedNetworkIdentity() {
+    static NetworkIdentity cached{};
+    static std::chrono::steady_clock::time_point lastQuery{};
+    const auto now = std::chrono::steady_clock::now();
+
+    if (lastQuery.time_since_epoch().count() == 0 ||
+        now - lastQuery >= std::chrono::seconds(15)) {
+        cached = queryNetworkIdentity();
+        lastQuery = now;
+    }
+    return cached;
 }
 
 
@@ -1309,6 +1399,13 @@ private:
                  12,p.textSecondary,true);
         drawText(g,(L"↑  "+send).c_str(),rightX+20,networkY+96,
                  12,p.textSecondary,true);
+        const NetworkIdentity networkIdentity = cachedNetworkIdentity();
+        const std::wstring ipLine = networkIdentity.available
+            ? L"IP: " + networkIdentity.ipv4
+            : L"IP: не определён";
+        drawText(g, ipLine.c_str(), rightX+20, networkY+132,
+                 9, p.textMuted);
+
 
         const float controlY = contentY + 350.0f;
         drawReferencePanel(g, Gdiplus::RectF(
@@ -5399,4 +5496,8 @@ void HudThemeRuntimeBridge::drawDashboardHeader(
 // ============================================================================
 // ============================================================================
 // End of BLOCK 025 — Reference header and quick controls.
+// ============================================================================
+
+// ============================================================================
+// End of BLOCK 026 — Local IPv4 identity in the network panel.
 // ============================================================================
