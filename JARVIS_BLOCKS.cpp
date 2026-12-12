@@ -4190,3 +4190,181 @@ private:
 } // namespace jarvis
 // End of BLOCK 018 — Theme-aware HUD surface and card rendering primitives.
 // ============================================================================
+// ============================================================================
+// BLOCK 019 — Persistent theme selection controller
+// Centralizes theme changes so settings UI, previews and the renderer use
+// the same selected theme and the same transition timeline.
+namespace jarvis {
+
+struct HudThemeOption final {
+    HudTheme id = HudTheme::Jarvis;
+    std::wstring_view title;
+    std::wstring_view description;
+};
+
+class HudThemeController final {
+public:
+    static constexpr std::size_t kOptionCount =
+        static_cast<std::size_t>(HudThemeManager::kThemeCount);
+
+    HudThemeController() = default;
+
+    void initialize(const Config& config) {
+        current_ = HudThemeManager::load(config);
+        target_ = current_;
+        transition_.begin(current_, current_,
+                          std::chrono::milliseconds(1));
+        initialized_ = true;
+        revision_ = 1;
+        lastChange_ = std::chrono::steady_clock::now();
+    }
+
+    bool initialized() const noexcept {
+        return initialized_;
+    }
+
+    HudTheme selected() const noexcept {
+        return current_;
+    }
+
+    HudTheme target() const noexcept {
+        return target_;
+    }
+
+    int selectedIndex() const noexcept {
+        return HudThemeManager::index(current_);
+    }
+
+    std::wstring_view selectedName() const noexcept {
+        return HudThemeManager::name(current_);
+    }
+
+    std::uint64_t revision() const noexcept {
+        return revision_;
+    }
+
+    bool select(const Config& config, HudTheme requested,
+                bool animate = true) {
+        if (!initialized_) initialize(config);
+        const HudTheme normalized = HudThemeManager::fromIndex(
+            HudThemeManager::index(requested));
+        if (normalized == current_ && normalized == target_)
+            return false;
+
+        const HudThemePalette visible = transition_.current();
+        const HudTheme previous = current_;
+        current_ = normalized;
+        target_ = normalized;
+
+        if (animate && previous != normalized) {
+            transition_.begin(previous, normalized,
+                              transitionDuration_);
+        } else {
+            transition_.begin(normalized, normalized,
+                              std::chrono::milliseconds(1));
+        }
+
+        HudThemeManager::save(config, normalized);
+        lastChange_ = std::chrono::steady_clock::now();
+        ++revision_;
+        if (revision_ == 0) revision_ = 1;
+        (void)visible;
+        return true;
+    }
+
+    bool selectIndex(const Config& config, int index,
+                     bool animate = true) {
+        return select(config, HudThemeManager::fromIndex(index), animate);
+    }
+
+    bool next(const Config& config, bool animate = true) {
+        const int nextIndex =
+            (selectedIndex() + 1) % HudThemeManager::kThemeCount;
+        return selectIndex(config, nextIndex, animate);
+    }
+
+    bool previous(const Config& config, bool animate = true) {
+        const int previousIndex =
+            (selectedIndex() + HudThemeManager::kThemeCount - 1) %
+            HudThemeManager::kThemeCount;
+        return selectIndex(config, previousIndex, animate);
+    }
+
+    HudThemePalette palette() noexcept {
+        return transition_.current();
+    }
+
+    HudThemePalette finalPalette() const noexcept {
+        return HudThemeManager::palette(target_);
+    }
+
+    bool transitioning() const noexcept {
+        return transition_.active();
+    }
+
+    std::chrono::steady_clock::duration age() const noexcept {
+        return std::chrono::steady_clock::now() - lastChange_;
+    }
+
+    void setTransitionDuration(std::chrono::milliseconds duration) noexcept {
+        transitionDuration_ = std::clamp(
+            duration, std::chrono::milliseconds(80),
+            std::chrono::milliseconds(2000));
+    }
+
+    std::chrono::milliseconds transitionDuration() const noexcept {
+        return transitionDuration_;
+    }
+
+    static HudThemeOption option(std::size_t index) noexcept {
+        static constexpr HudThemeOption options[kOptionCount] = {
+            { HudTheme::Jarvis,
+              L"J.A.R.V.I.S.",
+              L"Холодная голубая технологичная панель" },
+            { HudTheme::LiquidGlass,
+              L"Liquid Glass",
+              L"Полупрозрачное стекло и мягкие блики" },
+            { HudTheme::RustyMetal,
+              L"Rusty Metal",
+              L"Тёплый металл и индустриальные поверхности" },
+            { HudTheme::PencilSketch,
+              L"Pencil Sketch",
+              L"Графитовые линии и эскизная фактура" }
+        };
+        return options[std::min(index, kOptionCount - 1)];
+    }
+
+    static std::array<HudThemeOption, kOptionCount> options() noexcept {
+        std::array<HudThemeOption, kOptionCount> result{};
+        for (std::size_t i = 0; i < result.size(); ++i)
+            result[i] = option(i);
+        return result;
+    }
+
+    static bool isValidIndex(int index) noexcept {
+        return index >= 0 && index < HudThemeManager::kThemeCount;
+    }
+
+    static float contrastFor(HudTheme theme) noexcept {
+        const HudThemePalette colors = HudThemeManager::palette(theme);
+        return HudThemeManager::contrastRatio(
+            colors.textPrimary, colors.panel);
+    }
+
+    static bool hasReadableContrast(HudTheme theme) noexcept {
+        return contrastFor(theme) >= 4.5f;
+    }
+
+private:
+    HudTheme current_ = HudTheme::Jarvis;
+    HudTheme target_ = HudTheme::Jarvis;
+    HudThemeTransition transition_;
+    std::chrono::milliseconds transitionDuration_{420};
+    std::chrono::steady_clock::time_point lastChange_{};
+    std::uint64_t revision_ = 0;
+    bool initialized_ = false;
+};
+
+} // namespace jarvis
+// End of BLOCK 019 — Persistent theme selection controller.
+// ============================================================================
