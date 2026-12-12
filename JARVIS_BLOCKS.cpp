@@ -1218,8 +1218,8 @@ private:
                 g.DrawLine(&glyph,cx,cy-12,cx,cy+2);
                 g.DrawArc(&glyph,cx-10,cy-8,20,20,40,280);
             }
-            ThemeSurfaceRenderer::drawText(g,labels[i],
-                cx-width*0.14f,y+58,width*0.28f,7,p.textSecondary,true);
+            drawText(g, labels[i], cx-43.0f, y+58.0f,
+                     7.0f, p.textSecondary, true);
         }
     }
 
@@ -5396,4 +5396,7 @@ void HudThemeRuntimeBridge::drawDashboardHeader(
 // ============================================================================
 // ============================================================================
 // End of BLOCK 024 — Horizontal 16:9 dashboard layout.
+// ============================================================================
+// ============================================================================
+// End of BLOCK 025 — Reference header and quick controls.
 // ============================================================================
