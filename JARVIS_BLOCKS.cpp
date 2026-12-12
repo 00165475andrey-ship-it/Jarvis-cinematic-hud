@@ -745,6 +745,9 @@ public:
                                const wchar_t* description,
                                const wchar_t* state);
     static std::wstring currentThemeLabel();
+    static bool animationFrameDue() noexcept;
+    static void drawThemeIndicator(Gdiplus::Graphics& graphics,
+                                   float x, float y);
 };
 
 class HudRenderer final {
@@ -1055,6 +1058,7 @@ private:
 
         Gdiplus::Pen headerRule(color(105, 35, 145, 190), 1.0f);
         g.DrawLine(&headerRule, 218, 82, 1565, 82);
+        HudThemeRuntimeBridge::drawThemeIndicator(g, 1420.0f, 94.0f);
 
         // Six telemetry cards. The telemetry provider will populate them later.
         const float metricX = 220.0f;
@@ -1662,6 +1666,10 @@ private:
         lastTick_ = now;
 
         modules_.updateAll(context_, elapsed);
+        if (context_.mainWindow &&
+            HudThemeRuntimeBridge::animationFrameDue()) {
+            InvalidateRect(context_.mainWindow, nullptr, FALSE);
+        }
 
         if (now - lastTelemetrySample_ >= std::chrono::seconds(1)) {
             telemetrySnapshot_ = telemetry_.sample();
@@ -4570,7 +4578,80 @@ std::wstring HudThemeRuntimeBridge::currentThemeLabel() {
     return std::wstring(sharedHudThemeController().selectedName());
 }
 
+bool HudThemeRuntimeBridge::animationFrameDue() noexcept {
+    if (!sharedHudThemeController().transitioning()) return false;
+    static auto lastFrame = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    if (lastFrame.time_since_epoch().count() != 0 &&
+        now - lastFrame < std::chrono::milliseconds(16)) {
+        return false;
+    }
+    lastFrame = now;
+    return true;
+}
+
+void HudThemeRuntimeBridge::drawThemeIndicator(
+    Gdiplus::Graphics& graphics, float x, float y) {
+    const HudThemePalette palette = sharedHudThemeController().palette();
+    const Gdiplus::RectF pill(x, y, 145.0f, 24.0f);
+    ThemeSurfaceRenderer::drawPill(
+        graphics, pill, palette,
+        currentThemeLabel().c_str(), palette.accent);
+}
+
+
 } // namespace jarvis
+
+
+class HudThemeSettings final {
+public:
+    static constexpr int kFirstShortcut = '1';
+    static constexpr int kLastShortcut = '4';
+
+    static bool handleShortcut(const Config& config,
+                               UINT virtualKey,
+                               bool controlDown,
+                               bool altDown) {
+        if (!controlDown || !altDown ||
+            virtualKey < kFirstShortcut ||
+            virtualKey > kLastShortcut) {
+            return false;
+        }
+        return HudThemeRuntimeBridge::selectTheme(
+            config, static_cast<int>(virtualKey - kFirstShortcut));
+    }
+
+    static std::wstring describeCurrent() {
+        const std::wstring name =
+            HudThemeRuntimeBridge::currentThemeLabel();
+        return L"Активная тема: " + name;
+    }
+
+    static std::wstring shortcutHint() {
+        return L"Ctrl + Alt + 1..4 — выбор оформления";
+    }
+
+    static int themeCount() noexcept {
+        return HudThemeManager::kThemeCount;
+    }
+
+    static std::wstring themeName(int index) {
+        return std::wstring(HudThemeManager::name(
+            HudThemeManager::fromIndex(index)));
+    }
+
+    static bool selectByName(const Config& config,
+                             std::wstring_view requested) {
+        for (int i = 0; i < HudThemeManager::kThemeCount; ++i) {
+            if (HudThemeManager::name(
+                    HudThemeManager::fromIndex(i)) == requested) {
+                return HudThemeRuntimeBridge::selectTheme(config, i);
+            }
+        }
+        return false;
+    }
+};
+
 // End of BLOCK 020 — Four themes are now used by the live HUD surfaces.
 // ============================================================================
 
