@@ -31,6 +31,7 @@
 #include <condition_variable>
 #include <utility>
 #include <cwchar>
+#include <cmath>
 #include <wbemidl.h>
 #include <oleauto.h>
 #include <tlhelp32.h>
