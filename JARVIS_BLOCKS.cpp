@@ -1159,13 +1159,17 @@ private:
                                     const wchar_t* name,
                                     const wchar_t* value,
                                     const wchar_t* detail,
-                                    float percent, int historySlot) {
+                                    float percent, int historySlot,
+                                    const wchar_t* extraDetail = nullptr) {
         const HudThemePalette p = sharedHudThemeController().palette();
-        const Gdiplus::RectF bounds(x, y, width, 57.0f);
+        const Gdiplus::RectF bounds(x, y, width,
+                                    extraDetail ? 70.0f : 57.0f);
         ThemeSurfaceRenderer::fillPanel(g, bounds, p, 8.0f);
         drawText(g, name, x + 12, y + 7, 10, p.textSecondary, true);
         drawText(g, value, x + 12, y + 23, 18, p.textPrimary, true);
-        drawText(g, detail, x + 12, y + 43, 8, p.textMuted);
+        drawText(g, detail, x + 12, y + 42, 8, p.textMuted);
+        if (extraDetail)
+            drawText(g, extraDetail, x + 12, y + 54, 8, p.textSecondary);
 
         // History is sampled from live telemetry once per second; unavailable
         // values are skipped rather than replaced with illustrative numbers.
@@ -1375,9 +1379,15 @@ private:
             telemetry.memoryAvailable && telemetry.memoryTotalBytes
                 ?100.0f*telemetry.memoryUsedBytes/telemetry.memoryTotalBytes
                 :-1.0f,1);
+        std::wstring vramDetail = L"VRAM: нет данных";
+        if (adapter && adapter->vramAvailable && adapter->vramTotalBytes) {
+            vramDetail = L"VRAM " + formatGpuBytes(adapter->vramUsedBytes) +
+                L" / " + formatGpuBytes(adapter->vramTotalBytes);
+        }
         drawReferenceMetric(g,leftX+12,contentY+204,leftW-24,L"GPU",gpu,
             adapter?adapter->name.c_str():L"Адаптер не обнаружен",
-            adapter&&adapter->available?adapter->usagePercent:-1.0f,2);
+            adapter&&adapter->available?adapter->usagePercent:-1.0f,2,
+            vramDetail.c_str());
         drawReferenceMetric(g,leftX+12,contentY+282,leftW-24,L"C:",disk,
             telemetry.diskAvailable
                 ?L"Использование системного диска":L"Нет данных",
@@ -5613,4 +5623,10 @@ void HudThemeRuntimeBridge::drawDashboardHeader(
 // a battery-free desktop, and highlights low charge without changing settings.
 // ============================================================================
 // End of BLOCK 029 — Battery gauge and improved power-state handling.
+//
+// BLOCK 030 — Dedicated GPU memory in the horizontal reference dashboard.
+// Displays live VRAM usage alongside GPU load while preserving the existing
+// adapter label, theme palette and unavailable-data behavior.
+// ============================================================================
+// End of BLOCK 030 — GPU VRAM visibility in the main dashboard.
 // ============================================================================
