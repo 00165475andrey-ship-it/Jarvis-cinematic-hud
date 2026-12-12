@@ -1436,58 +1436,92 @@ private:
             rightX, controlY, rightW, 217.0f), L"ЭНЕРГИЯ И УПРАВЛЕНИЕ");
         SYSTEM_POWER_STATUS power{};
         if(GetSystemPowerStatus(&power)) {
-            if(power.BatteryLifePercent!=255) {
+            // BatteryFlag == 255 means Windows cannot determine battery state;
+            // it must not be interpreted as proof that no battery exists.
+            const bool batteryStateKnown = power.BatteryFlag != 255;
+            const bool hasBattery =
+                batteryStateKnown && (power.BatteryFlag & 128) == 0;
+            const bool charging = hasBattery &&
+                (power.BatteryFlag & 8) != 0;
+            const bool chargeKnown =
+                hasBattery && power.BatteryLifePercent != 255;
+            const unsigned int charge = chargeKnown
+                ? static_cast<unsigned int>(power.BatteryLifePercent) : 0;
+
+            if(chargeKnown) {
                 wchar_t battery[64]{};
-                swprintf_s(battery,L"Заряд батареи: %u%%",
-                           power.BatteryLifePercent);
+                swprintf_s(battery,L"Заряд батареи: %u%%",charge);
                 drawText(g,battery,rightX+20,controlY+58,
                          12,p.textPrimary,true);
+
+                const Gdiplus::RectF track(
+                    rightX+20,controlY+84,rightW-40,9.0f);
+                Gdiplus::SolidBrush trackBrush(
+                    p.border.withAlpha(125).gdiplus());
+                g.FillRectangle(&trackBrush,track);
+                const Gdiplus::Color gaugeColor =
+                    charge<=15 ? p.warning :
+                    (charging ? p.success : p.accent);
+                if(charge>0) {
+                    Gdiplus::SolidBrush gauge(gaugeColor.gdiplus());
+                    g.FillRectangle(&gauge,track.X,track.Y,
+                        track.Width*static_cast<float>(charge)/100.0f,
+                        track.Height);
+                }
+                Gdiplus::Pen outline(
+                    p.borderBright.withAlpha(170).gdiplus(),0.8f);
+                g.DrawRectangle(&outline,track.X,track.Y,
+                                track.Width,track.Height);
+            } else if(!batteryStateKnown) {
+                drawText(g,L"Состояние аккумулятора неизвестно",
+                         rightX+20,controlY+58,9,p.textMuted);
             } else {
-                drawText(g,L"Заряд батареи: нет данных",
+                drawText(g,L"Аккумулятор не обнаружен",
                          rightX+20,controlY+58,10,p.textMuted);
             }
 
-            const bool hasBattery = (power.BatteryFlag & 128) == 0;
-            const bool charging = (power.BatteryFlag & 8) != 0;
             const wchar_t* powerState =
                 power.ACLineStatus==1
-                    ? (hasBattery && charging
+                    ? (charging
                         ? L"Питание от сети · батарея заряжается"
                         : L"Питание от сети")
                     : (power.ACLineStatus==0
                         ? L"Работа от батареи"
                         : L"Источник питания неизвестен");
-            drawText(g,powerState,rightX+20,controlY+87,
+            drawText(g,powerState,rightX+20,controlY+105,
                      9,p.textSecondary);
 
-            if (!hasBattery) {
-                drawText(g,L"Аккумулятор не обнаружен",
-                         rightX+20,controlY+116,9,p.textMuted);
-            } else if (power.BatteryLifeTime != 0xFFFFFFFF) {
+            if (!hasBattery && batteryStateKnown) {
+                drawText(g,L"Работа от внешнего питания",
+                         rightX+20,controlY+132,9,p.textMuted);
+            } else if (hasBattery &&
+                       power.BatteryLifeTime != 0xFFFFFFFF &&
+                       power.ACLineStatus == 0) {
                 const unsigned long minutes =
                     power.BatteryLifeTime / 60;
                 wchar_t remaining[80]{};
                 swprintf_s(remaining,L"Осталось примерно: %lu ч %02lu мин",
                     minutes / 60, minutes % 60);
-                drawText(g,remaining,rightX+20,controlY+116,
+                drawText(g,remaining,rightX+20,controlY+132,
                          9,p.textSecondary);
-            } else {
+            } else if (hasBattery) {
                 drawText(g,L"Оценка времени работы недоступна",
-                         rightX+20,controlY+116,9,p.textMuted);
+                         rightX+20,controlY+132,9,p.textMuted);
             }
 
             if (hasBattery && (power.BatteryFlag & 4)) {
                 drawText(g,L"Уровень заряда критически низкий",
-                         rightX+20,controlY+145,9,p.warning);
-            } else if (hasBattery && (power.BatteryFlag & 2)) {
+                         rightX+20,controlY+160,9,p.warning);
+            } else if (hasBattery &&
+                       ((power.BatteryFlag & 2) || (chargeKnown && charge<=15))) {
                 drawText(g,L"Низкий уровень заряда",
-                         rightX+20,controlY+145,9,p.warning);
-            } else if (hasBattery && charging) {
+                         rightX+20,controlY+160,9,p.warning);
+            } else if (charging) {
                 drawText(g,L"Состояние: зарядка",
-                         rightX+20,controlY+145,9,p.success);
-            } else {
+                         rightX+20,controlY+160,9,p.success);
+            } else if (hasBattery) {
                 drawText(g,L"Состояние аккумулятора: штатное",
-                         rightX+20,controlY+145,9,p.textMuted);
+                         rightX+20,controlY+160,9,p.textMuted);
             }
         } else {
             drawText(g,L"Состояние питания недоступно",
@@ -5573,4 +5607,10 @@ void HudThemeRuntimeBridge::drawDashboardHeader(
 // without a battery are identified separately from laptops with unknown data.
 // ============================================================================
 // End of BLOCK 028 — Expanded power and battery information.
+//
+// BLOCK 029 — Theme-aware battery charge gauge and state interpretation.
+// Adds a compact visual charge bar, distinguishes unknown battery state from
+// a battery-free desktop, and highlights low charge without changing settings.
+// ============================================================================
+// End of BLOCK 029 — Battery gauge and improved power-state handling.
 // ============================================================================
