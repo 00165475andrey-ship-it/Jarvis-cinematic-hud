@@ -3607,3 +3607,341 @@ public:
 } // namespace jarvis
 // End of BLOCK 013 — Unified per-process dashboard data.
 // ============================================================================
+
+// ============================================================================
+// BLOCK 017 — Four-theme visual system and palette transitions
+// This block defines the shared visual language for all HUD surfaces.
+// It does not change the existing telemetry or desktop-layer behavior.
+namespace jarvis {
+
+enum class HudTheme : std::uint8_t {
+    Jarvis = 0,
+    LiquidGlass = 1,
+    RustyMetal = 2,
+    PencilSketch = 3
+};
+
+struct HudColor final {
+    std::uint8_t r = 0;
+    std::uint8_t g = 0;
+    std::uint8_t b = 0;
+    std::uint8_t a = 255;
+
+    constexpr HudColor() = default;
+    constexpr HudColor(std::uint8_t red, std::uint8_t green,
+                       std::uint8_t blue, std::uint8_t alpha = 255)
+        : r(red), g(green), b(blue), a(alpha) {}
+
+    Gdiplus::Color gdiplus() const noexcept {
+        return Gdiplus::Color(a, r, g, b);
+    }
+
+    COLORREF win32() const noexcept {
+        return RGB(r, g, b);
+    }
+
+    static HudColor mix(const HudColor& from, const HudColor& to,
+                        float amount) noexcept {
+        const float t = std::clamp(amount, 0.0f, 1.0f);
+        const auto channel = [t](std::uint8_t a, std::uint8_t b) {
+            return static_cast<std::uint8_t>(
+                std::clamp(a + (static_cast<float>(b) - a) * t,
+                           0.0f, 255.0f));
+        };
+        return HudColor(channel(from.r, to.r),
+                        channel(from.g, to.g),
+                        channel(from.b, to.b),
+                        channel(from.a, to.a));
+    }
+
+    HudColor withAlpha(std::uint8_t alpha) const noexcept {
+        return HudColor(r, g, b, alpha);
+    }
+
+    float luminance() const noexcept {
+        const auto linear = [](std::uint8_t value) {
+            const float c = value / 255.0f;
+            return c <= 0.04045f ? c / 12.92f
+                                 : std::pow((c + 0.055f) / 1.055f, 2.4f);
+        };
+        return 0.2126f * linear(r) +
+               0.7152f * linear(g) +
+               0.0722f * linear(b);
+    }
+};
+
+struct HudThemePalette final {
+    HudColor desktop;
+    HudColor panel;
+    HudColor panelRaised;
+    HudColor panelInset;
+    HudColor border;
+    HudColor borderBright;
+    HudColor accent;
+    HudColor accentSoft;
+    HudColor accentGlow;
+    HudColor textPrimary;
+    HudColor textSecondary;
+    HudColor textMuted;
+    HudColor success;
+    HudColor warning;
+    HudColor danger;
+    HudColor reactorCore;
+    HudColor reactorRing;
+    HudColor grid;
+    HudColor shadow;
+    float glassBlurStrength = 0.0f;
+    float lineThickness = 1.0f;
+    float glowStrength = 1.0f;
+    bool textured = false;
+    bool sketchLines = false;
+};
+
+class HudThemeManager final {
+public:
+    static constexpr int kThemeCount = 4;
+
+    static HudTheme load(const Config& config) noexcept {
+        const int stored = config.readInt(L"Appearance", L"Theme", 0);
+        return fromIndex(stored);
+    }
+
+    static void save(const Config& config, HudTheme theme) {
+        config.writeInt(L"Appearance", L"Theme", index(theme));
+    }
+
+    static HudTheme fromIndex(int value) noexcept {
+        return static_cast<HudTheme>(
+            std::clamp(value, 0, kThemeCount - 1));
+    }
+
+    static int index(HudTheme theme) noexcept {
+        const int value = static_cast<int>(theme);
+        return std::clamp(value, 0, kThemeCount - 1);
+    }
+
+    static std::wstring_view name(HudTheme theme) noexcept {
+        switch (theme) {
+        case HudTheme::Jarvis:       return L"J.A.R.V.I.S.";
+        case HudTheme::LiquidGlass:  return L"Liquid Glass";
+        case HudTheme::RustyMetal:   return L"Rusty Metal";
+        case HudTheme::PencilSketch: return L"Pencil Sketch";
+        }
+        return L"J.A.R.V.I.S.";
+    }
+
+    static HudThemePalette palette(HudTheme theme) noexcept {
+        switch (theme) {
+        case HudTheme::LiquidGlass:
+            return liquidGlass();
+        case HudTheme::RustyMetal:
+            return rustyMetal();
+        case HudTheme::PencilSketch:
+            return pencilSketch();
+        case HudTheme::Jarvis:
+        default:
+            return jarvisBlue();
+        }
+    }
+
+    static HudColor contrastText(const HudColor& background) noexcept {
+        return background.luminance() > 0.42f
+            ? HudColor(16, 28, 38, 245)
+            : HudColor(225, 244, 255, 245);
+    }
+
+    static float contrastRatio(const HudColor& first,
+                               const HudColor& second) noexcept {
+        const float a = first.luminance();
+        const float b = second.luminance();
+        const float lighter = std::max(a, b);
+        const float darker = std::min(a, b);
+        return (lighter + 0.05f) / (darker + 0.05f);
+    }
+
+private:
+    static HudThemePalette jarvisBlue() noexcept {
+        HudThemePalette p;
+        p.desktop       = HudColor(3, 10, 20, 238);
+        p.panel         = HudColor(5, 22, 38, 218);
+        p.panelRaised   = HudColor(9, 37, 59, 232);
+        p.panelInset    = HudColor(2, 14, 26, 230);
+        p.border        = HudColor(29, 111, 151, 190);
+        p.borderBright  = HudColor(75, 202, 245, 235);
+        p.accent        = HudColor(67, 194, 239);
+        p.accentSoft    = HudColor(34, 117, 164, 190);
+        p.accentGlow    = HudColor(42, 174, 235, 105);
+        p.textPrimary   = HudColor(218, 244, 255);
+        p.textSecondary = HudColor(135, 190, 215);
+        p.textMuted     = HudColor(83, 128, 151);
+        p.success       = HudColor(83, 222, 176);
+        p.warning       = HudColor(255, 190, 91);
+        p.danger        = HudColor(255, 105, 119);
+        p.reactorCore   = HudColor(177, 239, 255);
+        p.reactorRing   = HudColor(57, 174, 226);
+        p.grid          = HudColor(33, 100, 133, 55);
+        p.shadow        = HudColor(0, 0, 0, 150);
+        p.glassBlurStrength = 0.18f;
+        p.lineThickness = 1.0f;
+        p.glowStrength  = 1.0f;
+        return p;
+    }
+
+    static HudThemePalette liquidGlass() noexcept {
+        HudThemePalette p;
+        p.desktop       = HudColor(7, 17, 31, 224);
+        p.panel         = HudColor(25, 53, 76, 132);
+        p.panelRaised   = HudColor(48, 83, 111, 150);
+        p.panelInset    = HudColor(9, 29, 49, 164);
+        p.border        = HudColor(155, 213, 239, 150);
+        p.borderBright  = HudColor(205, 240, 255, 225);
+        p.accent        = HudColor(133, 218, 255);
+        p.accentSoft    = HudColor(75, 159, 205, 150);
+        p.accentGlow    = HudColor(126, 209, 255, 90);
+        p.textPrimary   = HudColor(244, 250, 255);
+        p.textSecondary = HudColor(190, 220, 239);
+        p.textMuted     = HudColor(145, 180, 204);
+        p.success       = HudColor(111, 230, 194);
+        p.warning       = HudColor(255, 210, 132);
+        p.danger        = HudColor(255, 139, 157);
+        p.reactorCore   = HudColor(222, 249, 255);
+        p.reactorRing   = HudColor(132, 210, 255);
+        p.grid          = HudColor(183, 224, 247, 36);
+        p.shadow        = HudColor(0, 8, 20, 115);
+        p.glassBlurStrength = 0.82f;
+        p.lineThickness = 0.85f;
+        p.glowStrength  = 1.25f;
+        return p;
+    }
+
+    static HudThemePalette rustyMetal() noexcept {
+        HudThemePalette p;
+        p.desktop       = HudColor(18, 15, 14, 245);
+        p.panel         = HudColor(39, 32, 28, 235);
+        p.panelRaised   = HudColor(60, 47, 39, 242);
+        p.panelInset    = HudColor(23, 20, 18, 245);
+        p.border        = HudColor(133, 91, 66, 220);
+        p.borderBright  = HudColor(205, 151, 105, 240);
+        p.accent        = HudColor(224, 153, 92);
+        p.accentSoft    = HudColor(146, 91, 58, 195);
+        p.accentGlow    = HudColor(221, 133, 70, 100);
+        p.textPrimary   = HudColor(246, 226, 204);
+        p.textSecondary = HudColor(196, 163, 135);
+        p.textMuted     = HudColor(139, 111, 93);
+        p.success       = HudColor(144, 197, 128);
+        p.warning       = HudColor(244, 180, 92);
+        p.danger        = HudColor(220, 105, 83);
+        p.reactorCore   = HudColor(255, 211, 161);
+        p.reactorRing   = HudColor(205, 123, 69);
+        p.grid          = HudColor(155, 106, 77, 48);
+        p.shadow        = HudColor(0, 0, 0, 175);
+        p.glassBlurStrength = 0.06f;
+        p.lineThickness = 1.35f;
+        p.glowStrength  = 0.72f;
+        p.textured      = true;
+        return p;
+    }
+
+    static HudThemePalette pencilSketch() noexcept {
+        HudThemePalette p;
+        p.desktop       = HudColor(220, 222, 218, 246);
+        p.panel         = HudColor(239, 240, 234, 225);
+        p.panelRaised   = HudColor(250, 249, 242, 238);
+        p.panelInset    = HudColor(211, 215, 211, 235);
+        p.border        = HudColor(91, 105, 111, 205);
+        p.borderBright  = HudColor(49, 70, 79, 240);
+        p.accent        = HudColor(48, 104, 126);
+        p.accentSoft    = HudColor(104, 137, 148, 175);
+        p.accentGlow    = HudColor(83, 130, 145, 65);
+        p.textPrimary   = HudColor(27, 39, 43);
+        p.textSecondary = HudColor(67, 83, 88);
+        p.textMuted     = HudColor(108, 120, 121);
+        p.success       = HudColor(54, 119, 88);
+        p.warning       = HudColor(164, 111, 47);
+        p.danger        = HudColor(160, 65, 65);
+        p.reactorCore   = HudColor(246, 250, 246);
+        p.reactorRing   = HudColor(65, 108, 121);
+        p.grid          = HudColor(72, 89, 94, 42);
+        p.shadow        = HudColor(35, 43, 43, 65);
+        p.glassBlurStrength = 0.0f;
+        p.lineThickness = 1.15f;
+        p.glowStrength  = 0.12f;
+        p.textured      = true;
+        p.sketchLines   = true;
+        return p;
+    }
+};
+
+class HudThemeTransition final {
+public:
+    void begin(HudTheme from, HudTheme to,
+               std::chrono::milliseconds duration =
+                   std::chrono::milliseconds(420)) noexcept {
+        from_ = HudThemeManager::palette(from);
+        to_ = HudThemeManager::palette(to);
+        started_ = std::chrono::steady_clock::now();
+        duration_ = std::max(duration, std::chrono::milliseconds(1));
+        active_ = true;
+    }
+
+    HudThemePalette current() noexcept {
+        if (!active_) return to_;
+        const auto elapsed = std::chrono::steady_clock::now() - started_;
+        const float linear = std::clamp(
+            std::chrono::duration<float>(elapsed).count() /
+            std::chrono::duration<float>(duration_).count(),
+            0.0f, 1.0f);
+        const float eased = linear * linear * (3.0f - 2.0f * linear);
+        HudThemePalette result = interpolate(from_, to_, eased);
+        if (linear >= 1.0f) active_ = false;
+        return result;
+    }
+
+    bool active() const noexcept { return active_; }
+
+private:
+    static HudThemePalette interpolate(const HudThemePalette& a,
+                                       const HudThemePalette& b,
+                                       float t) noexcept {
+        HudThemePalette p;
+        p.desktop       = HudColor::mix(a.desktop, b.desktop, t);
+        p.panel         = HudColor::mix(a.panel, b.panel, t);
+        p.panelRaised   = HudColor::mix(a.panelRaised, b.panelRaised, t);
+        p.panelInset    = HudColor::mix(a.panelInset, b.panelInset, t);
+        p.border        = HudColor::mix(a.border, b.border, t);
+        p.borderBright  = HudColor::mix(a.borderBright, b.borderBright, t);
+        p.accent        = HudColor::mix(a.accent, b.accent, t);
+        p.accentSoft    = HudColor::mix(a.accentSoft, b.accentSoft, t);
+        p.accentGlow    = HudColor::mix(a.accentGlow, b.accentGlow, t);
+        p.textPrimary   = HudColor::mix(a.textPrimary, b.textPrimary, t);
+        p.textSecondary = HudColor::mix(a.textSecondary, b.textSecondary, t);
+        p.textMuted     = HudColor::mix(a.textMuted, b.textMuted, t);
+        p.success       = HudColor::mix(a.success, b.success, t);
+        p.warning       = HudColor::mix(a.warning, b.warning, t);
+        p.danger        = HudColor::mix(a.danger, b.danger, t);
+        p.reactorCore   = HudColor::mix(a.reactorCore, b.reactorCore, t);
+        p.reactorRing   = HudColor::mix(a.reactorRing, b.reactorRing, t);
+        p.grid          = HudColor::mix(a.grid, b.grid, t);
+        p.shadow        = HudColor::mix(a.shadow, b.shadow, t);
+        p.glassBlurStrength =
+            a.glassBlurStrength + (b.glassBlurStrength -
+            a.glassBlurStrength) * t;
+        p.lineThickness =
+            a.lineThickness + (b.lineThickness - a.lineThickness) * t;
+        p.glowStrength =
+            a.glowStrength + (b.glowStrength - a.glowStrength) * t;
+        p.textured = t < 0.5f ? a.textured : b.textured;
+        p.sketchLines = t < 0.5f ? a.sketchLines : b.sketchLines;
+        return p;
+    }
+
+    HudThemePalette from_{};
+    HudThemePalette to_{};
+    std::chrono::steady_clock::time_point started_{};
+    std::chrono::milliseconds duration_{420};
+    bool active_ = false;
+};
+
+} // namespace jarvis
+// End of BLOCK 017 — Four-theme visual system and palette transitions.
+// ============================================================================
