@@ -749,6 +749,18 @@ public:
     static bool animationFrameDue() noexcept;
     static void drawThemeIndicator(Gdiplus::Graphics& graphics,
                                    float x, float y);
+    static void drawCompactHeader(Gdiplus::Graphics& graphics, int width);
+    static void drawReactor(Gdiplus::Graphics& graphics,
+                            int width, int height);
+    static void drawCompactStatus(Gdiplus::Graphics& graphics,
+                                  int width, int height);
+    static void drawNavigationItem(Gdiplus::Graphics& graphics,
+                                   float x, float y,
+                                   const wchar_t* label, bool active);
+    static void drawSidebar(Gdiplus::Graphics& graphics);
+    static void drawReactorPanel(Gdiplus::Graphics& graphics);
+    static void drawUtilityPanel(Gdiplus::Graphics& graphics,
+                                 const Gdiplus::RectF& bounds);
 };
 
 class HudRenderer final {
@@ -807,6 +819,10 @@ private:
     }
 
     static void drawHeader(Gdiplus::Graphics& g, int width) {
+        if (HudThemeRuntimeBridge::ready()) {
+            HudThemeRuntimeBridge::drawCompactHeader(g, width);
+            return;
+        }
         Gdiplus::FontFamily family(L"Segoe UI");
         Gdiplus::Font titleFont(&family, 17.0f,
                                 Gdiplus::FontStyleBold,
@@ -838,6 +854,10 @@ private:
 
     static void drawReactor(Gdiplus::Graphics& g,
                             int width, int height) {
+        if (HudThemeRuntimeBridge::ready()) {
+            HudThemeRuntimeBridge::drawReactor(g, width, height);
+            return;
+        }
         const Gdiplus::REAL cx = width * 0.5f;
         const Gdiplus::REAL cy = height * 0.53f;
         const Gdiplus::REAL radius = std::min(width, height) * 0.19f;
@@ -880,6 +900,10 @@ private:
 
     static void drawStatusPanel(Gdiplus::Graphics& g,
                                 int width, int height) {
+        if (HudThemeRuntimeBridge::ready()) {
+            HudThemeRuntimeBridge::drawCompactStatus(g, width, height);
+            return;
+        }
         Gdiplus::FontFamily family(L"Segoe UI");
         Gdiplus::Font heading(&family, 10.0f,
                               Gdiplus::FontStyleBold,
@@ -963,6 +987,11 @@ private:
 
     static void drawNavItem(Gdiplus::Graphics& g, float x, float y,
                             const wchar_t* label, bool active) {
+        if (HudThemeRuntimeBridge::ready()) {
+            HudThemeRuntimeBridge::drawNavigationItem(
+                g, x, y, label, active);
+            return;
+        }
         const auto bg = active ? color(65, 0, 145, 205)
                                : color(0, 0, 0, 0);
         Gdiplus::SolidBrush fill(bg);
@@ -1011,10 +1040,14 @@ private:
         g.SetTransform(&canvasTransform);
 
         // Sidebar
-        Gdiplus::SolidBrush sidebar(color(225, 3, 13, 26));
-        Gdiplus::Pen sideLine(color(120, 25, 125, 175), 1.0f);
-        g.FillRectangle(&sidebar, 0, 0, 188, 900);
-        g.DrawLine(&sideLine, 188, 0, 188, 900);
+        if (HudThemeRuntimeBridge::ready()) {
+            HudThemeRuntimeBridge::drawSidebar(g);
+        } else {
+            Gdiplus::SolidBrush sidebar(color(225, 3, 13, 26));
+            Gdiplus::Pen sideLine(color(120, 25, 125, 175), 1.0f);
+            g.FillRectangle(&sidebar, 0, 0, 188, 900);
+            g.DrawLine(&sideLine, 188, 0, 188, 900);
+        }
         drawText(g, L"J.A.R.V.I.S.", 22, 25, 21,
                  color(255, 95, 220, 255), true);
         drawText(g, L"DESKTOP INTELLIGENCE", 23, 54, 8,
@@ -1094,30 +1127,34 @@ private:
         drawCard(g,metricX+5*(metricW+metricGap),metricY,metricW,92,L"NETWORK",L"АКТИВНО",netDetail.c_str());
 
         // Reactor area and assistant status
-        Gdiplus::SolidBrush reactorPanel(color(125, 3, 19, 34));
-        Gdiplus::Pen reactorBorder(color(110, 30, 135, 180), 1.0f);
-        Gdiplus::RectF reactorBox(220, 220, 430, 365);
-        g.FillRectangle(&reactorPanel, reactorBox);
-        g.DrawRectangle(&reactorBorder, reactorBox);
-        const float cx = 435.0f;
-        const float cy = 382.0f;
-        Gdiplus::Pen ringA(color(100, 0, 130, 230), 2.0f);
-        Gdiplus::Pen ringB(color(205, 35, 185, 245), 3.0f);
-        Gdiplus::Pen ringC(color(150, 80, 220, 255), 1.2f);
-        g.DrawEllipse(&ringA, cx - 118, cy - 118, 236, 236);
-        g.DrawEllipse(&ringB, cx - 94, cy - 94, 188, 188);
-        g.DrawEllipse(&ringC, cx - 66, cy - 66, 132, 132);
-        for (int a = 0; a < 360; a += 15)
-            g.DrawArc(&ringC, cx - 108, cy - 108, 216, 216,
-                      static_cast<Gdiplus::REAL>(a), 5.0f);
-        Gdiplus::SolidBrush core(color(80, 0, 160, 255));
-        Gdiplus::SolidBrush coreLight(color(235, 120, 230, 255));
-        g.FillEllipse(&core, cx - 42, cy - 42, 84, 84);
-        g.FillEllipse(&coreLight, cx - 7, cy - 7, 14, 14);
-        drawText(g, L"J.A.R.V.I.S.", 365, 510, 16,
-                 color(245, 165, 230, 255), true);
-        drawText(g, L"ОЖИДАНИЕ КОМАНДЫ", 363, 540, 9,
-                 color(180, 95, 205, 220));
+        if (HudThemeRuntimeBridge::ready()) {
+            HudThemeRuntimeBridge::drawReactorPanel(g);
+        } else {
+            Gdiplus::SolidBrush reactorPanel(color(125, 3, 19, 34));
+            Gdiplus::Pen reactorBorder(color(110, 30, 135, 180), 1.0f);
+            Gdiplus::RectF reactorBox(220, 220, 430, 365);
+            g.FillRectangle(&reactorPanel, reactorBox);
+            g.DrawRectangle(&reactorBorder, reactorBox);
+            const float cx = 435.0f;
+            const float cy = 382.0f;
+            Gdiplus::Pen ringA(color(100, 0, 130, 230), 2.0f);
+            Gdiplus::Pen ringB(color(205, 35, 185, 245), 3.0f);
+            Gdiplus::Pen ringC(color(150, 80, 220, 255), 1.2f);
+            g.DrawEllipse(&ringA, cx - 118, cy - 118, 236, 236);
+            g.DrawEllipse(&ringB, cx - 94, cy - 94, 188, 188);
+            g.DrawEllipse(&ringC, cx - 66, cy - 66, 132, 132);
+            for (int a = 0; a < 360; a += 15)
+                g.DrawArc(&ringC, cx - 108, cy - 108, 216, 216,
+                          static_cast<Gdiplus::REAL>(a), 5.0f);
+            Gdiplus::SolidBrush core(color(80, 0, 160, 255));
+            Gdiplus::SolidBrush coreLight(color(235, 120, 230, 255));
+            g.FillEllipse(&core, cx - 42, cy - 42, 84, 84);
+            g.FillEllipse(&coreLight, cx - 7, cy - 7, 14, 14);
+            drawText(g, L"J.A.R.V.I.S.", 365, 510, 16,
+                     color(245, 165, 230, 255), true);
+            drawText(g, L"ОЖИДАНИЕ КОМАНДЫ", 363, 540, 9,
+                     color(180, 95, 205, 220));
+        }
 
         // Module grid: six distinct capabilities, ready for real handlers.
         drawText(g, L"МОДУЛИ И УПРАВЛЕНИЕ", 680, 220, 12,
@@ -4745,6 +4782,157 @@ public:
 } // namespace jarvis
 
 // End of BLOCK 020 — Four themes are now used by the live HUD surfaces.
+
+
+// ============================================================================
+// BLOCK 021 — Apply the selected theme to navigation, reactor and compact UI
+namespace jarvis {
+
+void HudThemeRuntimeBridge::drawCompactHeader(
+    Gdiplus::Graphics& graphics, int width) {
+    const HudThemePalette p = sharedHudThemeController().palette();
+    ThemeSurfaceRenderer::drawText(graphics, L"J.A.R.V.I.S.",
+        28.0f, 20.0f, 17.0f, p.textPrimary, true);
+    ThemeSurfaceRenderer::drawText(graphics,
+        L"CINEMATIC SYSTEM INTERFACE", 30.0f, 46.0f,
+        9.0f, p.textMuted);
+    ThemeSurfaceRenderer::drawDivider(
+        graphics, 28.0f, 68.0f, static_cast<float>(width - 28),
+        68.0f, p, true);
+    Gdiplus::SolidBrush dot(p.success.gdiplus());
+    graphics.FillEllipse(&dot, width - 112.0f, 31.0f, 7.0f, 7.0f);
+    ThemeSurfaceRenderer::drawText(graphics, L"SYSTEM ONLINE",
+        static_cast<float>(width - 98), 27.0f,
+        9.0f, p.textSecondary);
+}
+
+void HudThemeRuntimeBridge::drawReactor(
+    Gdiplus::Graphics& graphics, int width, int height) {
+    const HudThemePalette p = sharedHudThemeController().palette();
+    const float cx = width * 0.5f;
+    const float cy = height * 0.53f;
+    const float radius = std::min(width, height) * 0.19f;
+    Gdiplus::Pen outer(p.border.withAlpha(145).gdiplus(),
+                       std::max(1.0f, p.lineThickness));
+    Gdiplus::Pen middle(p.accent.withAlpha(220).gdiplus(),
+                        std::max(1.4f, p.lineThickness * 1.4f));
+    Gdiplus::Pen inner(p.accentGlow.withAlpha(225).gdiplus(), 1.2f);
+    Gdiplus::Pen detail(p.grid.withAlpha(175).gdiplus(), 0.8f);
+    graphics.DrawEllipse(&outer, cx-radius-18, cy-radius-18,
+                         (radius+18)*2, (radius+18)*2);
+    graphics.DrawEllipse(&middle, cx-radius, cy-radius,
+                         radius*2, radius*2);
+    graphics.DrawEllipse(&inner, cx-radius*0.66f, cy-radius*0.66f,
+                         radius*1.32f, radius*1.32f);
+    for (int angle=0; angle<360; angle+=30)
+        graphics.DrawArc(&detail, cx-radius-9, cy-radius-9,
+                         (radius+9)*2, (radius+9)*2,
+                         static_cast<float>(angle), 8.0f);
+    Gdiplus::SolidBrush core(p.accentGlow.withAlpha(75).gdiplus());
+    Gdiplus::SolidBrush center(p.textPrimary.gdiplus());
+    graphics.FillEllipse(&core, cx-radius*0.43f, cy-radius*0.43f,
+                         radius*0.86f, radius*0.86f);
+    graphics.FillEllipse(&center, cx-5, cy-5, 10, 10);
+    ThemeSurfaceRenderer::drawText(graphics, L"ARC INTERFACE",
+        cx-43.0f, cy+radius+34.0f, 9.0f, p.textSecondary);
+}
+
+void HudThemeRuntimeBridge::drawCompactStatus(
+    Gdiplus::Graphics& graphics, int width, int height) {
+    const HudThemePalette p = sharedHudThemeController().palette();
+    const Gdiplus::RectF bounds(
+        24.0f, static_cast<float>(height-106), 190.0f, 82.0f);
+    ThemeSurfaceRenderer::fillPanel(graphics, bounds, p, true, 7.0f);
+    ThemeSurfaceRenderer::drawText(graphics, L"SYSTEM STATUS",
+        bounds.X+12, bounds.Y+10, 10, p.textPrimary, true);
+    ThemeSurfaceRenderer::drawText(graphics,
+        L"Core engine: initialized", bounds.X+12, bounds.Y+34,
+        9, p.textSecondary);
+    ThemeSurfaceRenderer::drawText(graphics,
+        L"Telemetry: awaiting modules", bounds.X+12, bounds.Y+53,
+        9, p.textMuted);
+    ThemeSurfaceRenderer::drawDivider(
+        graphics, static_cast<float>(width-214),
+        static_cast<float>(height-24), static_cast<float>(width-24),
+        static_cast<float>(height-24), p, true);
+}
+
+void HudThemeRuntimeBridge::drawNavigationItem(
+    Gdiplus::Graphics& graphics, float x, float y,
+    const wchar_t* label, bool active) {
+    const HudThemePalette p = sharedHudThemeController().palette();
+    const Gdiplus::RectF bounds(x, y, 142.0f, 34.0f);
+    if (active)
+        ThemeSurfaceRenderer::fillPanel(graphics, bounds, p, true, 6.0f);
+    Gdiplus::Pen marker(
+        (active ? p.accent : p.border).withAlpha(active ? 240 : 0).gdiplus(),
+        active ? 2.5f : 0.5f);
+    if (active)
+        graphics.DrawLine(&marker, x+2, y+5, x+2, y+29);
+    ThemeSurfaceRenderer::drawText(graphics, label,
+        x+15, y+9, 11.0f,
+        active ? p.textPrimary : p.textMuted, active);
+}
+
+void HudThemeRuntimeBridge::drawSidebar(Gdiplus::Graphics& graphics) {
+    const HudThemePalette p = sharedHudThemeController().palette();
+    Gdiplus::RectF bounds(0, 0, 188, 900);
+    Gdiplus::SolidBrush fill(p.panel.withAlpha(238).gdiplus());
+    graphics.FillRectangle(&fill, bounds);
+    Gdiplus::Pen edge(p.border.withAlpha(190).gdiplus(),
+                      std::max(0.8f, p.lineThickness));
+    graphics.DrawLine(&edge, 188, 0, 188, 900);
+    ThemeSurfaceRenderer::drawText(graphics, L"J.A.R.V.I.S.",
+        22, 25, 21, p.textPrimary, true);
+    ThemeSurfaceRenderer::drawText(graphics, L"DESKTOP INTELLIGENCE",
+        23, 54, 8, p.textMuted);
+    ThemeSurfaceRenderer::drawDivider(
+        graphics, 20, 475, 168, 475, p, false);
+    ThemeSurfaceRenderer::drawText(graphics, L"СОСТОЯНИЕ",
+        24, 495, 9, p.textMuted, true);
+    ThemeSurfaceRenderer::drawText(graphics, L"Ядро интерфейса",
+        24, 520, 10, p.textSecondary);
+    ThemeSurfaceRenderer::drawText(graphics, L"Активно",
+        24, 540, 9, p.success);
+    ThemeSurfaceRenderer::drawText(graphics, L"Стиль: J.A.R.V.I.S.",
+        24, 850, 9, p.textMuted);
+}
+
+void HudThemeRuntimeBridge::drawReactorPanel(
+    Gdiplus::Graphics& graphics) {
+    const HudThemePalette p = sharedHudThemeController().palette();
+    const Gdiplus::RectF bounds(220, 220, 430, 365);
+    ThemeSurfaceRenderer::fillPanel(graphics, bounds, p, true, 9.0f);
+    const float cx=435.0f, cy=382.0f;
+    Gdiplus::Pen ringA(p.borderBright.withAlpha(150).gdiplus(), 2.0f);
+    Gdiplus::Pen ringB(p.accent.withAlpha(235).gdiplus(), 3.0f);
+    Gdiplus::Pen ringC(p.accentGlow.withAlpha(205).gdiplus(), 1.2f);
+    graphics.DrawEllipse(&ringA,cx-118,cy-118,236,236);
+    graphics.DrawEllipse(&ringB,cx-94,cy-94,188,188);
+    graphics.DrawEllipse(&ringC,cx-66,cy-66,132,132);
+    for(int angle=0;angle<360;angle+=15)
+        graphics.DrawArc(&ringC,cx-108,cy-108,216,216,
+                         static_cast<float>(angle),5.0f);
+    Gdiplus::SolidBrush core(p.accentGlow.withAlpha(85).gdiplus());
+    Gdiplus::SolidBrush center(p.textPrimary.gdiplus());
+    graphics.FillEllipse(&core,cx-42,cy-42,84,84);
+    graphics.FillEllipse(&center,cx-7,cy-7,14,14);
+    ThemeSurfaceRenderer::drawText(graphics,L"J.A.R.V.I.S.",
+        365,510,16,p.textPrimary,true);
+    ThemeSurfaceRenderer::drawText(graphics,L"ОЖИДАНИЕ КОМАНДЫ",
+        363,540,9,p.textSecondary);
+}
+
+void HudThemeRuntimeBridge::drawUtilityPanel(
+    Gdiplus::Graphics& graphics, const Gdiplus::RectF& bounds) {
+    const HudThemePalette p = sharedHudThemeController().palette();
+    ThemeSurfaceRenderer::fillPanel(graphics, bounds, p, false, 8.0f);
+}
+
+} // namespace jarvis
+// End of BLOCK 021 — Navigation and reactor surfaces follow the selected theme.
+// ============================================================================
+
 // ============================================================================
 
 // ============================================================================
