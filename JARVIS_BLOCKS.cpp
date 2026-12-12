@@ -1145,12 +1145,91 @@ private:
                  cx-91, area.GetBottom()-47, 9, p.textMuted);
     }
 
+    // BLOCK 025 — Reference-style top identity bar and lower quick controls.
+    static void drawReferenceHeader(Gdiplus::Graphics& g) {
+        const HudThemePalette p = sharedHudThemeController().palette();
+        const Gdiplus::RectF bar(18.0f, 12.0f, 1564.0f, 82.0f);
+        ThemeSurfaceRenderer::fillPanel(g, bar, p, 14.0f);
+        const float emblemX = 57.0f, emblemY = 53.0f;
+        Gdiplus::Pen outer(p.accent.withAlpha(210).gdiplus(), 2.0f);
+        Gdiplus::Pen inner(p.glow.withAlpha(185).gdiplus(), 1.2f);
+        Gdiplus::SolidBrush core(p.accent.withAlpha(35).gdiplus());
+        g.DrawEllipse(&outer, emblemX-27, emblemY-27, 54, 54);
+        g.DrawEllipse(&inner, emblemX-19, emblemY-19, 38, 38);
+        g.FillEllipse(&core, emblemX-12, emblemY-12, 24, 24);
+        g.DrawLine(&inner, emblemX-10, emblemY, emblemX+10, emblemY);
+        g.DrawLine(&inner, emblemX, emblemY-10, emblemX, emblemY+10);
+
+        const std::wstring theme = HudThemeRuntimeBridge::currentThemeLabel();
+        const wchar_t* title = L"J.A.R.V.I.S.";
+        if (theme.find(L"Liquid") != std::wstring::npos) title = L"LIQUID GLASS";
+        else if (theme.find(L"Rust") != std::wstring::npos) title = L"RUSTY METAL";
+        else if (theme.find(L"Pencil") != std::wstring::npos) title = L"PENCIL SKETCH";
+        drawText(g, title, 101, 31, 19, p.textPrimary, true);
+        drawText(g, L"DESKTOP INTELLIGENCE", 103, 57, 8, p.textMuted);
+
+        SYSTEMTIME now{};
+        GetLocalTime(&now);
+        wchar_t clock[32]{}, date[48]{};
+        swprintf_s(clock, L"%02u:%02u:%02u", now.wHour, now.wMinute, now.wSecond);
+        swprintf_s(date, L"%02u.%02u.%04u", now.wDay, now.wMonth, now.wYear);
+        drawText(g, clock, 705, 24, 23, p.textPrimary, true);
+        drawText(g, date, 714, 56, 9, p.textSecondary);
+
+        const Gdiplus::RectF status(1320, 31, 220, 34);
+        ThemeSurfaceRenderer::drawPill(g, status, p,
+            L"СИСТЕМА: НОРМАЛЬНА", p.success);
+        Gdiplus::SolidBrush live(p.success.gdiplus());
+        g.FillEllipse(&live, 1340, 44, 8, 8);
+    }
+
+    static void drawReferenceQuickControls(Gdiplus::Graphics& g,
+                                           float x, float y, float width) {
+        const HudThemePalette p = sharedHudThemeController().palette();
+        ThemeSurfaceRenderer::fillPanel(
+            g, Gdiplus::RectF(x, y, width, 85), p, 12.0f);
+        const float centers[3] = {
+            x + width * 0.19f, x + width * 0.50f, x + width * 0.81f
+        };
+        const wchar_t* labels[3] = {
+            L"НАСТРОЙКИ", L"МИКРОФОН", L"ПИТАНИЕ"
+        };
+        for (int i=0; i<3; ++i) {
+            const float cx=centers[i], cy=y+31.0f;
+            Gdiplus::Pen ring(p.accent.withAlpha(190).gdiplus(),1.8f);
+            Gdiplus::Pen glyph(p.textPrimary.withAlpha(220).gdiplus(),1.5f);
+            Gdiplus::SolidBrush glow(p.accent.withAlpha(22).gdiplus());
+            g.FillEllipse(&glow,cx-19,cy-19,38,38);
+            g.DrawEllipse(&ring,cx-19,cy-19,38,38);
+            if(i==0) {
+                g.DrawEllipse(&glyph,cx-7,cy-7,14,14);
+                for(int a=0;a<8;++a) {
+                    const float angle=a*0.785398163f;
+                    g.DrawLine(&glyph,cx+std::cos(angle)*9,
+                        cy+std::sin(angle)*9,cx+std::cos(angle)*13,
+                        cy+std::sin(angle)*13);
+                }
+            } else if(i==1) {
+                g.DrawArc(&glyph,cx-6,cy-12,12,22,180,180);
+                g.DrawLine(&glyph,cx-6,cy-1,cx-6,cy+5);
+                g.DrawLine(&glyph,cx+6,cy-1,cx+6,cy+5);
+                g.DrawArc(&glyph,cx-10,cy-2,20,20,205,130);
+            } else {
+                g.DrawLine(&glyph,cx,cy-12,cx,cy+2);
+                g.DrawArc(&glyph,cx-10,cy-8,20,20,40,280);
+            }
+            ThemeSurfaceRenderer::drawText(g,labels[i],
+                cx-width*0.14f,y+58,width*0.28f,7,p.textSecondary,true);
+        }
+    }
+
     static void drawReferenceDashboard(
         Gdiplus::Graphics& g, int width, int height,
         const TelemetrySnapshot& telemetry,
         const std::vector<GpuInfo>& gpus,
         const std::vector<TemperatureReading>& temperatures) {
         const HudThemePalette p = sharedHudThemeController().palette();
+        drawReferenceHeader(g);
 
         // The design canvas is landscape 16:9 (1600 x 900). Three columns
         // share one content row; utility areas align along the lower edge.
@@ -1254,14 +1333,6 @@ private:
             drawText(g,L"Состояние питания недоступно",
                      rightX+20,controlY+58,9,p.textMuted);
         }
-        drawText(g,L"Настройки",rightX+20,controlY+139,
-                 10,p.textPrimary,true);
-        drawText(g,L"Голосовой модуль",rightX+145,controlY+139,
-                 10,p.textPrimary);
-        drawText(g,L"Выключение",rightX+300,controlY+139,
-                 9,p.textPrimary);
-        drawText(g,(L"Тема: "+HudThemeRuntimeBridge::currentThemeLabel()).c_str(),
-                 rightX+20,controlY+174,9,p.textMuted);
 
         // Process list sits below the resource meters, not in a side column.
         drawReferencePanel(g, Gdiplus::RectF(
@@ -1294,6 +1365,8 @@ private:
             centerX+centerW*0.5f-112.0f,741.0f,10,p.textSecondary);
         drawText(g,L"16:9  •  ГОРИЗОНТАЛЬНЫЙ РЕЖИМ",
             centerX+centerW*0.5f-104.0f,758.0f,7,p.textMuted);
+
+        drawReferenceQuickControls(g, rightX, 690.0f, rightW);
 
         (void)width;
         (void)height;
