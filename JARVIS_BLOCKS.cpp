@@ -3946,3 +3946,247 @@ private:
 } // namespace jarvis
 // End of BLOCK 017 — Four-theme visual system and palette transitions.
 // ============================================================================
+
+// ============================================================================
+// BLOCK 018 — Theme-aware HUD surface and card rendering primitives
+// Shared drawing primitives keep all four themes on one consistent layout.
+namespace jarvis {
+
+class ThemeSurfaceRenderer final {
+public:
+    static void fillPanel(Gdiplus::Graphics& graphics,
+                          const Gdiplus::RectF& bounds,
+                          const HudThemePalette& palette,
+                          bool raised = false,
+                          float radius = 10.0f) {
+        if (!valid(bounds)) return;
+        Gdiplus::GraphicsPath path;
+        addRoundedRectangle(path, bounds, radius);
+        Gdiplus::SolidBrush fill(
+            (raised ? palette.panelRaised : palette.panel).gdiplus());
+        Gdiplus::Pen outline(palette.border.gdiplus(),
+                             std::max(0.6f, palette.lineThickness));
+        graphics.FillPath(&fill, &path);
+        graphics.DrawPath(&outline, &path);
+        drawTopHighlight(graphics, bounds, palette, radius);
+        drawCornerAccents(graphics, bounds, palette);
+    }
+
+    static void drawMetricCard(Gdiplus::Graphics& graphics,
+                               const Gdiplus::RectF& bounds,
+                               const HudThemePalette& palette,
+                               const wchar_t* caption,
+                               const wchar_t* value,
+                               const wchar_t* detail,
+                               float progress = -1.0f,
+                               bool warning = false) {
+        if (!valid(bounds)) return;
+        fillPanel(graphics, bounds, palette, true, 8.0f);
+        const HudColor accent = warning ? palette.warning : palette.accent;
+        Gdiplus::Pen marker(accent.gdiplus(),
+                            std::max(1.0f, palette.lineThickness * 1.8f));
+        graphics.DrawLine(&marker, bounds.X + 13.0f, bounds.Y + 12.0f,
+                          bounds.X + 43.0f, bounds.Y + 12.0f);
+
+        drawText(graphics, caption, bounds.X + 13.0f, bounds.Y + 22.0f,
+                 10.0f, palette.textSecondary, true);
+        drawText(graphics, value, bounds.X + 13.0f, bounds.Y + 43.0f,
+                 std::clamp(bounds.Height * 0.23f, 17.0f, 25.0f),
+                 palette.textPrimary, true);
+        drawText(graphics, detail, bounds.X + 13.0f,
+                 bounds.GetBottom() - 24.0f, 8.5f, palette.textMuted);
+
+        if (progress >= 0.0f) {
+            drawProgress(graphics,
+                Gdiplus::RectF(bounds.X + 13.0f,
+                               bounds.GetBottom() - 10.0f,
+                               std::max(1.0f, bounds.Width - 26.0f), 3.0f),
+                palette, progress, warning);
+        }
+    }
+
+    static void drawSectionHeader(Gdiplus::Graphics& graphics,
+                                  const Gdiplus::RectF& bounds,
+                                  const HudThemePalette& palette,
+                                  const wchar_t* title,
+                                  const wchar_t* subtitle = nullptr) {
+        if (!valid(bounds)) return;
+        drawText(graphics, title, bounds.X, bounds.Y,
+                 13.0f, palette.textPrimary, true);
+        if (subtitle && *subtitle) {
+            drawText(graphics, subtitle, bounds.X, bounds.Y + 20.0f,
+                     8.5f, palette.textMuted);
+        }
+        Gdiplus::Pen rule(palette.border.gdiplus(),
+                          std::max(0.7f, palette.lineThickness));
+        const float y = bounds.Y + (subtitle ? 39.0f : 25.0f);
+        graphics.DrawLine(&rule, bounds.X, y,
+                          bounds.GetRight(), y);
+        Gdiplus::Pen accent(palette.accent.gdiplus(), 2.0f);
+        graphics.DrawLine(&accent, bounds.X, y,
+                          std::min(bounds.X + 42.0f, bounds.GetRight()), y);
+    }
+
+    static void drawPill(Gdiplus::Graphics& graphics,
+                         const Gdiplus::RectF& bounds,
+                         const HudThemePalette& palette,
+                         const wchar_t* text,
+                         const HudColor& tint) {
+        if (!valid(bounds)) return;
+        Gdiplus::GraphicsPath path;
+        addRoundedRectangle(path, bounds, bounds.Height * 0.5f);
+        Gdiplus::SolidBrush fill(tint.withAlpha(34).gdiplus());
+        Gdiplus::Pen outline(tint.withAlpha(175).gdiplus(), 0.9f);
+        graphics.FillPath(&fill, &path);
+        graphics.DrawPath(&outline, &path);
+        drawText(graphics, text, bounds.X + 9.0f,
+                 bounds.Y + std::max(1.0f, (bounds.Height - 10.0f) * 0.5f),
+                 8.5f, palette.textPrimary, true);
+    }
+
+    static void drawProgress(Gdiplus::Graphics& graphics,
+                             const Gdiplus::RectF& bounds,
+                             const HudThemePalette& palette,
+                             float value,
+                             bool warning = false) {
+        if (!valid(bounds)) return;
+        const float amount = std::clamp(value, 0.0f, 100.0f) / 100.0f;
+        Gdiplus::GraphicsPath track;
+        addRoundedRectangle(track, bounds, bounds.Height * 0.5f);
+        Gdiplus::SolidBrush trackBrush(palette.panelInset.gdiplus());
+        graphics.FillPath(&trackBrush, &track);
+        if (amount <= 0.0f) return;
+
+        Gdiplus::RectF fillBounds(bounds.X, bounds.Y,
+            std::max(1.0f, bounds.Width * amount), bounds.Height);
+        Gdiplus::GraphicsPath fillPath;
+        addRoundedRectangle(fillPath, fillBounds,
+                            std::min(bounds.Height * 0.5f,
+                                     fillBounds.Width * 0.5f));
+        const HudColor color = warning ? palette.warning : palette.accent;
+        Gdiplus::SolidBrush fill(color.gdiplus());
+        graphics.FillPath(&fill, &fillPath);
+    }
+
+    static void drawSparkline(Gdiplus::Graphics& graphics,
+                              const Gdiplus::RectF& bounds,
+                              const HudThemePalette& palette,
+                              const std::vector<float>& samples,
+                              const HudColor& tint) {
+        if (!valid(bounds) || samples.size() < 2) return;
+        Gdiplus::Pen guide(palette.border.withAlpha(75).gdiplus(), 0.7f);
+        graphics.DrawLine(&guide, bounds.X, bounds.GetBottom(),
+                          bounds.GetRight(), bounds.GetBottom());
+        Gdiplus::Pen line(tint.gdiplus(),
+                          std::max(1.0f, palette.lineThickness * 1.3f));
+        line.SetLineJoin(Gdiplus::LineJoinRound);
+        const float step = bounds.Width /
+            static_cast<float>(samples.size() - 1);
+        Gdiplus::PointF previous(
+            bounds.X, sampleY(bounds, samples.front()));
+        for (std::size_t i = 1; i < samples.size(); ++i) {
+            const Gdiplus::PointF next(
+                bounds.X + step * static_cast<float>(i),
+                sampleY(bounds, samples[i]));
+            graphics.DrawLine(&line, previous, next);
+            previous = next;
+        }
+        Gdiplus::SolidBrush endpoint(tint.gdiplus());
+        graphics.FillEllipse(&endpoint, previous.X - 2.0f,
+                             previous.Y - 2.0f, 4.0f, 4.0f);
+    }
+
+    static void drawDivider(Gdiplus::Graphics& graphics,
+                            float x1, float y1, float x2, float y2,
+                            const HudThemePalette& palette,
+                            bool emphasized = false) {
+        Gdiplus::Pen pen(
+            (emphasized ? palette.accent : palette.border).gdiplus(),
+            emphasized ? 1.4f : 0.75f);
+        graphics.DrawLine(&pen, x1, y1, x2, y2);
+    }
+
+    static void drawText(Gdiplus::Graphics& graphics,
+                         const wchar_t* text,
+                         float x, float y, float size,
+                         const HudColor& tint,
+                         bool bold = false) {
+        if (!text || !*text || size <= 0.0f) return;
+        Gdiplus::FontFamily family(L"Segoe UI");
+        Gdiplus::Font font(&family, size,
+            bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
+            Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush brush(tint.gdiplus());
+        graphics.DrawString(text, -1, &font,
+                            Gdiplus::PointF(x, y), &brush);
+    }
+
+private:
+    static bool valid(const Gdiplus::RectF& rect) noexcept {
+        return rect.Width > 0.0f && rect.Height > 0.0f &&
+               std::isfinite(rect.X) && std::isfinite(rect.Y) &&
+               std::isfinite(rect.Width) && std::isfinite(rect.Height);
+    }
+
+    static float sampleY(const Gdiplus::RectF& bounds,
+                         float sample) noexcept {
+        const float normalized = std::clamp(sample, 0.0f, 100.0f) / 100.0f;
+        return bounds.GetBottom() - normalized * bounds.Height;
+    }
+
+    static void addRoundedRectangle(Gdiplus::GraphicsPath& path,
+                                    const Gdiplus::RectF& rect,
+                                    float requestedRadius) {
+        const float diameter = std::clamp(
+            requestedRadius * 2.0f, 0.0f,
+            std::min(rect.Width, rect.Height));
+        if (diameter < 1.0f) {
+            path.AddRectangle(rect);
+            return;
+        }
+        const float d = diameter;
+        path.AddArc(rect.X, rect.Y, d, d, 180.0f, 90.0f);
+        path.AddArc(rect.GetRight() - d, rect.Y, d, d, 270.0f, 90.0f);
+        path.AddArc(rect.GetRight() - d, rect.GetBottom() - d,
+                    d, d, 0.0f, 90.0f);
+        path.AddArc(rect.X, rect.GetBottom() - d,
+                    d, d, 90.0f, 90.0f);
+        path.CloseFigure();
+    }
+
+    static void drawTopHighlight(Gdiplus::Graphics& graphics,
+                                 const Gdiplus::RectF& bounds,
+                                 const HudThemePalette& palette,
+                                 float radius) {
+        const HudColor highlight = HudColor::mix(
+            palette.borderBright, palette.panelRaised, 0.58f);
+        Gdiplus::Pen pen(highlight.withAlpha(105).gdiplus(), 0.8f);
+        const float inset = std::min(radius, bounds.Height * 0.25f);
+        graphics.DrawLine(&pen, bounds.X + inset, bounds.Y + 1.0f,
+                          bounds.GetRight() - inset, bounds.Y + 1.0f);
+    }
+
+    static void drawCornerAccents(Gdiplus::Graphics& graphics,
+                                  const Gdiplus::RectF& bounds,
+                                  const HudThemePalette& palette) {
+        const float length = std::clamp(
+            std::min(bounds.Width, bounds.Height) * 0.075f,
+            7.0f, 18.0f);
+        Gdiplus::Pen pen(palette.accent.withAlpha(190).gdiplus(),
+                         std::max(0.8f, palette.lineThickness));
+        const float x = bounds.X;
+        const float y = bounds.Y;
+        const float right = bounds.GetRight();
+        const float bottom = bounds.GetBottom();
+        graphics.DrawLine(&pen, x + 3.0f, y + length, x + 3.0f, y + 3.0f);
+        graphics.DrawLine(&pen, x + 3.0f, y + 3.0f, x + length, y + 3.0f);
+        graphics.DrawLine(&pen, right - length, bottom - 3.0f,
+                          right - 3.0f, bottom - 3.0f);
+        graphics.DrawLine(&pen, right - 3.0f, bottom - length,
+                          right - 3.0f, bottom - 3.0f);
+    }
+};
+
+} // namespace jarvis
+// End of BLOCK 018 — Theme-aware HUD surface and card rendering primitives.
+// ============================================================================
