@@ -1677,7 +1677,6 @@ private:
             return 0;
 
         case WM_DESTROY:
-            UnregisterHotKey(window, kHudClickThroughHotkeyId);
             context_.running = false;
             PostQuitMessage(0);
             return 0;
