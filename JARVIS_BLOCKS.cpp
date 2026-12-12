@@ -1051,13 +1051,57 @@ private:
                                     const wchar_t* name,
                                     const wchar_t* value,
                                     const wchar_t* detail,
-                                    float percent) {
+                                    float percent, int historySlot) {
         const HudThemePalette p = sharedHudThemeController().palette();
         const Gdiplus::RectF bounds(x, y, width, 57.0f);
         ThemeSurfaceRenderer::fillPanel(g, bounds, p, 8.0f);
         drawText(g, name, x + 12, y + 7, 10, p.textSecondary, true);
         drawText(g, value, x + 12, y + 23, 18, p.textPrimary, true);
         drawText(g, detail, x + 12, y + 43, 8, p.textMuted);
+
+        // History is sampled from live telemetry once per second; unavailable
+        // values are skipped rather than replaced with illustrative numbers.
+        static float samples[4][36]{};
+        static int sampleCounts[4]{};
+        static unsigned long long lastSample[4]{};
+        if (historySlot >= 0 && historySlot < 4 && percent >= 0.0f) {
+            const unsigned long long now = GetTickCount64();
+            if (sampleCounts[historySlot] == 0 ||
+                now - lastSample[historySlot] >= 1000) {
+                float* series = samples[historySlot];
+                const int count = sampleCounts[historySlot];
+                if (count < 36) {
+                    series[count] = std::clamp(percent, 0.0f, 100.0f);
+                    sampleCounts[historySlot] = count + 1;
+                } else {
+                    for (int i = 1; i < 36; ++i) series[i - 1] = series[i];
+                    series[35] = std::clamp(percent, 0.0f, 100.0f);
+                }
+                lastSample[historySlot] = now;
+            }
+        }
+
+        const float graphLeft = x + 112.0f;
+        const float graphTop = y + 17.0f;
+        const float graphWidth = width - 174.0f;
+        const float graphHeight = 30.0f;
+        Gdiplus::Pen grid(p.border.withAlpha(75).gdiplus(), 1.0f);
+        Gdiplus::Pen line(p.accent.withAlpha(220).gdiplus(), 1.5f);
+        g.DrawLine(&grid, graphLeft, graphTop + graphHeight,
+                   graphLeft + graphWidth, graphTop + graphHeight);
+        if (historySlot >= 0 && historySlot < 4 &&
+            sampleCounts[historySlot] > 1) {
+            Gdiplus::PointF points[36]{};
+            const int count = sampleCounts[historySlot];
+            for (int i = 0; i < count; ++i) {
+                const float valueY = graphTop + graphHeight -
+                    (samples[historySlot][i] / 100.0f) * graphHeight;
+                points[i] = Gdiplus::PointF(
+                    graphLeft + graphWidth * i / 35.0f, valueY);
+            }
+            g.DrawLines(&line, points, count);
+        }
+
         const float cx = x + width - 31.0f;
         const float cy = y + 28.0f;
         Gdiplus::Pen track(p.border.withAlpha(95).gdiplus(), 4.0f);
@@ -1115,49 +1159,55 @@ private:
         const GpuInfo* adapter=gpus.empty()?nullptr:&gpus.front();
         if (adapter && adapter->available) swprintf_s(gpu,L"%.0f%%",adapter->usagePercent);
         drawReferenceMetric(g,30,151,405,L"CPU",cpu,L"Загрузка процессора",
-                            telemetry.cpuAvailable?telemetry.cpuPercent:-1.0f);
+                            telemetry.cpuAvailable?telemetry.cpuPercent:-1.0f,0);
         drawReferenceMetric(g,30,216,405,L"RAM",ram,
             telemetry.memoryAvailable?formatBytes(telemetry.memoryUsedBytes).c_str():L"Нет данных",
-            telemetry.memoryAvailable?100.0f*telemetry.memoryUsedBytes/telemetry.memoryTotalBytes:-1.0f);
+            telemetry.memoryAvailable?100.0f*telemetry.memoryUsedBytes/telemetry.memoryTotalBytes:-1.0f,1);
         drawReferenceMetric(g,30,281,405,L"GPU",gpu,
             adapter?adapter->name.c_str():L"Адаптер не обнаружен",
-            adapter&&adapter->available?adapter->usagePercent:-1.0f);
+            adapter&&adapter->available?adapter->usagePercent:-1.0f,2);
         drawReferenceMetric(g,30,346,405,L"C:",disk,
             telemetry.diskAvailable?L"Использование системного диска":L"Нет данных",
-            telemetry.diskAvailable?100.0f*(telemetry.diskTotalBytes-telemetry.diskFreeBytes)/telemetry.diskTotalBytes:-1.0f);
+            telemetry.diskAvailable?100.0f*(telemetry.diskTotalBytes-telemetry.diskFreeBytes)/telemetry.diskTotalBytes:-1.0f,3);
 
         drawReferenceReactor(g);
-        drawReferencePanel(g, Gdiplus::RectF(1150,112,432,420),
-                           L"СОСТОЯНИЕ СИСТЕМЫ");
-        std::wstring receive = telemetry.networkAvailable
-            ? formatRate(telemetry.receiveBytesPerSecond) : L"—";
-        std::wstring send = telemetry.networkAvailable
-            ? formatRate(telemetry.sendBytesPerSecond) : L"—";
-        drawText(g,L"ТЕМПЕРАТУРЫ",1170,155,11,p.textPrimary,true);
+        drawReferencePanel(g, Gdiplus::RectF(1150,112,432,140),
+                           L"ТЕМПЕРАТУРЫ");
         if (temperatures.empty()) {
-            drawText(g,L"Датчики не предоставлены Windows",1170,181,9,p.textMuted);
+            drawText(g,L"Датчики не предоставлены Windows",1170,164,9,p.textMuted);
         } else {
-            const std::size_t count=std::min<std::size_t>(temperatures.size(),4);
+            const std::size_t count=std::min<std::size_t>(temperatures.size(),3);
             for(std::size_t i=0;i<count;++i) {
                 wchar_t line[160]{};
                 swprintf_s(line,L"%ls   %.1f °C",
                     temperatures[i].sensor.c_str(),temperatures[i].celsius);
-                drawText(g,line,1170,181+static_cast<float>(i)*25,10,p.textSecondary);
+                drawText(g,line,1170,158+static_cast<float>(i)*25,10,p.textSecondary);
             }
         }
-        ThemeSurfaceRenderer::drawDivider(g,1170,295,1560,295,p);
-        drawText(g,L"СЕТЬ",1170,313,11,p.textPrimary,true);
-        drawText(g,(L"↓ "+receive).c_str(),1170,341,12,p.textSecondary);
-        drawText(g,(L"↑ "+send).c_str(),1170,365,12,p.textSecondary);
-        drawText(g,L"ПИТАНИЕ",1170,414,11,p.textPrimary,true);
+
+        drawReferencePanel(g, Gdiplus::RectF(1150,264,432,120), L"СЕТЬ");
+        const std::wstring receive = telemetry.networkAvailable
+            ? formatRate(telemetry.receiveBytesPerSecond) : L"—";
+        const std::wstring send = telemetry.networkAvailable
+            ? formatRate(telemetry.sendBytesPerSecond) : L"—";
+        drawText(g,(L"↓  "+receive).c_str(),1170,316,12,p.textSecondary,true);
+        drawText(g,(L"↑  "+send).c_str(),1370,316,12,p.textSecondary,true);
+
+        drawReferencePanel(g, Gdiplus::RectF(1150,396,432,136), L"ЭНЕРГИЯ");
         SYSTEM_POWER_STATUS power{};
-        if(GetSystemPowerStatus(&power) && power.BatteryLifePercent!=255) {
-            wchar_t battery[64]{};
-            swprintf_s(battery,L"Заряд батареи: %u%%",power.BatteryLifePercent);
-            drawText(g,battery,1170,442,11,p.textSecondary);
+        if(GetSystemPowerStatus(&power)) {
+            if(power.BatteryLifePercent!=255) {
+                wchar_t battery[64]{};
+                swprintf_s(battery,L"Заряд батареи: %u%%",power.BatteryLifePercent);
+                drawText(g,battery,1170,449,12,p.textPrimary,true);
+            } else {
+                drawText(g,L"Заряд батареи: нет данных",1170,449,10,p.textMuted);
+            }
+            drawText(g,power.ACLineStatus==1?L"Питание от сети":
+                (power.ACLineStatus==0?L"Работа от батареи":L"Источник питания неизвестен"),
+                1170,478,9,p.textSecondary);
         } else {
-            drawText(g,L"Состояние питания: от сети / неизвестно",
-                     1170,442,9,p.textMuted);
+            drawText(g,L"Состояние питания недоступно",1170,449,9,p.textMuted);
         }
 
         drawReferencePanel(g,Gdiplus::RectF(18,548,430,220),
@@ -5215,4 +5265,8 @@ void HudThemeRuntimeBridge::drawDashboardHeader(
 
 // ============================================================================
 // End of BLOCK 022 — Reference dashboard composition (first implementation pass).
+// ============================================================================
+
+// ============================================================================
+// End of BLOCK 023 — Live metric histories and separated status panels.
 // ============================================================================
