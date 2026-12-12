@@ -767,6 +767,8 @@ public:
     static void drawSectionHeading(Gdiplus::Graphics& graphics,
                                    float x, float y, float width,
                                    const wchar_t* title);
+    static void drawThemeOrnaments(Gdiplus::Graphics& graphics,
+                                   const Gdiplus::RectF& bounds);
 };
 
 class HudRenderer final {
@@ -4948,13 +4950,62 @@ void HudThemeRuntimeBridge::drawReactorPanel(
     ThemeSurfaceRenderer::drawText(graphics,L"ОЖИДАНИЕ КОМАНДЫ",
         363,540,9,p.textSecondary);
 }
+ 
 
 void HudThemeRuntimeBridge::drawUtilityPanel(
     Gdiplus::Graphics& graphics, const Gdiplus::RectF& bounds) {
     const HudThemePalette p = sharedHudThemeController().palette();
     ThemeSurfaceRenderer::fillPanel(graphics, bounds, p, false, 8.0f);
+    drawThemeOrnaments(graphics, bounds);
 }
 
+
+void HudThemeRuntimeBridge::drawThemeOrnaments(
+    Gdiplus::Graphics& graphics, const Gdiplus::RectF& bounds) {
+    if (bounds.Width < 24.0f || bounds.Height < 24.0f) return;
+    const HudThemePalette p = sharedHudThemeController().palette();
+    const float inset = 5.0f;
+    const float right = bounds.GetRight() - inset;
+    const float bottom = bounds.GetBottom() - inset;
+    if (p.sketchLines) {
+        Gdiplus::Pen sketch(p.textMuted.withAlpha(55).gdiplus(), 0.65f);
+        for (float offset = 0.0f; offset < 34.0f; offset += 7.0f) {
+            graphics.DrawLine(&sketch, bounds.X + inset + offset,
+                bounds.Y + inset, bounds.X + inset,
+                bounds.Y + inset + offset);
+            graphics.DrawLine(&sketch, right - offset, bottom,
+                right, bottom - offset);
+        }
+        return;
+    }
+    if (p.textured) {
+        Gdiplus::Pen metal(p.borderBright.withAlpha(95).gdiplus(), 1.0f);
+        Gdiplus::SolidBrush bolt(p.textMuted.withAlpha(125).gdiplus());
+        const float points[4][2] = {
+            {bounds.X + 9.0f, bounds.Y + 9.0f},
+            {right - 4.0f, bounds.Y + 9.0f},
+            {bounds.X + 9.0f, bottom - 4.0f},
+            {right - 4.0f, bottom - 4.0f}
+        };
+        for (const auto& point : points) {
+            graphics.FillEllipse(&bolt, point[0] - 2.0f,
+                                  point[1] - 2.0f, 4.0f, 4.0f);
+            graphics.DrawLine(&metal, point[0] - 1.2f, point[1],
+                              point[0] + 1.2f, point[1]);
+        }
+        return;
+    }
+    Gdiplus::Pen glass(p.borderBright.withAlpha(105).gdiplus(), 0.8f);
+    graphics.DrawLine(&glass, bounds.X + 14.0f, bounds.Y + 2.0f,
+                      right - 14.0f, bounds.Y + 2.0f);
+    Gdiplus::Pen accent(p.accent.withAlpha(170).gdiplus(),
+                        std::max(0.8f, p.lineThickness));
+    const float length = std::min(16.0f, bounds.Height * 0.16f);
+    graphics.DrawLine(&accent, bounds.X + 3.0f, bounds.Y + length,
+                      bounds.X + 3.0f, bounds.Y + 3.0f);
+    graphics.DrawLine(&accent, bounds.X + 3.0f, bounds.Y + 3.0f,
+                      bounds.X + length, bounds.Y + 3.0f);
+}
 
 void HudThemeRuntimeBridge::drawSectionHeading(
     Gdiplus::Graphics& graphics, float x, float y, float width,
