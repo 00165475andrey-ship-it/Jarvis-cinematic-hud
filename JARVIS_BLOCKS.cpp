@@ -764,6 +764,9 @@ public:
     static void drawDashboardHeader(Gdiplus::Graphics& graphics,
                                     const wchar_t* clock,
                                     const wchar_t* date);
+    static void drawSectionHeading(Gdiplus::Graphics& graphics,
+                                   float x, float y, float width,
+                                   const wchar_t* title);
 };
 
 class HudRenderer final {
@@ -1168,8 +1171,13 @@ private:
         }
 
         // Module grid: six distinct capabilities, ready for real handlers.
-        drawText(g, L"МОДУЛИ И УПРАВЛЕНИЕ", 680, 220, 12,
-                 color(225, 150, 215, 240), true);
+        if (HudThemeRuntimeBridge::ready()) {
+            HudThemeRuntimeBridge::drawSectionHeading(
+                g, 680.0f, 220.0f, 860.0f, L"МОДУЛИ И УПРАВЛЕНИЕ");
+        } else {
+            drawText(g, L"МОДУЛИ И УПРАВЛЕНИЕ", 680, 220, 12,
+                     color(225, 150, 215, 240), true);
+        }
         drawModuleTile(g, 680, 250, 420, L"Производительность",
                        L"Профили питания и режимы Windows", L"МОДУЛЬ");
         drawModuleTile(g, 1120, 250, 420, L"Автоматизация",
@@ -4947,6 +4955,15 @@ void HudThemeRuntimeBridge::drawUtilityPanel(
     ThemeSurfaceRenderer::fillPanel(graphics, bounds, p, false, 8.0f);
 }
 
+
+void HudThemeRuntimeBridge::drawSectionHeading(
+    Gdiplus::Graphics& graphics, float x, float y, float width,
+    const wchar_t* title) {
+    const HudThemePalette p = sharedHudThemeController().palette();
+    ThemeSurfaceRenderer::drawSectionHeader(
+        graphics, Gdiplus::RectF(x, y, width, 34.0f),
+        p, title, L"АКТИВНЫЕ КОМПОНЕНТЫ");
+}
 
 void HudThemeRuntimeBridge::drawDashboardHeader(
     Gdiplus::Graphics& graphics, const wchar_t* clock,
