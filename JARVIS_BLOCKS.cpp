@@ -1058,7 +1058,7 @@ private:
 
         Gdiplus::Pen headerRule(color(105, 35, 145, 190), 1.0f);
         g.DrawLine(&headerRule, 218, 82, 1565, 82);
-        HudThemeRuntimeBridge::drawThemeIndicator(g, 1420.0f, 94.0f);
+        HudThemeRuntimeBridge::drawThemeIndicator(g, 22.0f, 75.0f);
 
         // Six telemetry cards. The telemetry provider will populate them later.
         const float metricX = 220.0f;
@@ -1643,6 +1643,7 @@ private:
             this);
 
         if (!context_.mainWindow) return false;
+        registerThemeHotkeys(context_.mainWindow);
         if (!HudWindowBehavior::initialize(
                 context_.mainWindow, *config_)) {
             DestroyWindow(context_.mainWindow);
@@ -1656,6 +1657,21 @@ private:
             LogLevel::Info,
             L"HUD window created as a centered desktop panel.");
         return true;
+    }
+
+    static void registerThemeHotkeys(HWND window) noexcept {
+        if (!window) return;
+        for (int index = 0; index < HudThemeManager::kThemeCount; ++index) {
+            RegisterHotKey(window, 0x5101 + index,
+                           MOD_CONTROL | MOD_ALT,
+                           static_cast<UINT>('1' + index));
+        }
+    }
+
+    static void unregisterThemeHotkeys(HWND window) noexcept {
+        if (!window) return;
+        for (int index = 0; index < HudThemeManager::kThemeCount; ++index)
+            UnregisterHotKey(window, 0x5101 + index);
     }
 
     void updateFrame() {
@@ -1702,6 +1718,14 @@ private:
     LRESULT handleMessage(HWND window, UINT message,
                           WPARAM wParam, LPARAM lParam) {
         switch (message) {
+        case WM_HOTKEY:
+            if (wParam >= 0x5101 && wParam <= 0x5104) {
+                HudThemeRuntimeBridge::selectTheme(
+                    *config_, static_cast<int>(wParam - 0x5101));
+                InvalidateRect(window, nullptr, FALSE);
+                return 0;
+            }
+            break;
         case WM_KEYDOWN:
             if ((GetKeyState(VK_CONTROL) & 0x8000) != 0 &&
                 (GetKeyState(VK_MENU) & 0x8000) != 0 &&
@@ -1728,6 +1752,7 @@ private:
             return 0;
 
         case WM_DESTROY:
+            unregisterThemeHotkeys(window);
             context_.running = false;
             PostQuitMessage(0);
             return 0;
@@ -4603,6 +4628,8 @@ void HudThemeRuntimeBridge::drawThemeIndicator(
 } // namespace jarvis
 
 
+namespace jarvis {
+
 class HudThemeSettings final {
 public:
     static constexpr int kFirstShortcut = '1';
@@ -4649,6 +4676,66 @@ public:
             }
         }
         return false;
+    }
+};
+
+} // namespace jarvis
+
+
+
+class HudThemePreview final {
+public:
+    static HudThemePalette paletteFor(int index) noexcept {
+        return HudThemeManager::palette(
+            HudThemeManager::fromIndex(index));
+    }
+
+    static std::wstring titleFor(int index) {
+        return std::wstring(HudThemeManager::name(
+            HudThemeManager::fromIndex(index)));
+    }
+
+    static HudThemeDiagnostics::Report diagnosticsFor(
+        int index) noexcept {
+        return HudThemeDiagnostics::inspect(
+            HudThemeManager::fromIndex(index));
+    }
+
+    static void drawSwatch(Gdiplus::Graphics& graphics,
+                           const Gdiplus::RectF& bounds,
+                           int index) {
+        if (bounds.Width <= 0.0f || bounds.Height <= 0.0f) return;
+        const HudThemePalette palette = paletteFor(index);
+        ThemeSurfaceRenderer::fillPanel(
+            graphics, bounds, palette, true, 8.0f);
+        const float swatchWidth =
+            std::max(4.0f, (bounds.Width - 28.0f) / 3.0f);
+        const float swatchY = bounds.Y + bounds.Height * 0.56f;
+        const float swatchHeight =
+            std::max(4.0f, bounds.Height * 0.17f);
+        const HudColor colors[] = {
+            palette.accent, palette.success, palette.warning
+        };
+        for (int i = 0; i < 3; ++i) {
+            Gdiplus::RectF swatch(
+                bounds.X + 8.0f + i * (swatchWidth + 6.0f),
+                swatchY, swatchWidth, swatchHeight);
+            Gdiplus::SolidBrush fill(colors[i].gdiplus());
+            graphics.FillRectangle(&fill, swatch);
+        }
+        ThemeSurfaceRenderer::drawText(
+            graphics, titleFor(index).c_str(),
+            bounds.X + 9.0f, bounds.Y + 9.0f,
+            9.0f, palette.textPrimary, true);
+    }
+
+    static bool allThemesHaveReadableText() noexcept {
+        for (int i = 0; i < HudThemeManager::kThemeCount; ++i) {
+            if (!HudThemeDiagnostics::inspect(
+                    HudThemeManager::fromIndex(i)).readableText)
+                return false;
+        }
+        return true;
     }
 };
 
