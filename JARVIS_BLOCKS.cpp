@@ -723,6 +723,30 @@ struct HudCanvasTransform final {
 
 // End of BLOCK 015 — Proportional HUD canvas and safe-area scaling.
 
+class HudThemeRuntimeBridge final {
+public:
+    static void initialize(const Config& config);
+    static bool ready() noexcept;
+    static bool selectTheme(const Config& config, int index);
+    static bool nextTheme(const Config& config);
+    static bool previousTheme(const Config& config);
+    static void drawBackdrop(Gdiplus::Graphics& graphics,
+                             int width, int height);
+    static void drawGrid(Gdiplus::Graphics& graphics,
+                         int width, int height);
+    static void drawMetricCard(Gdiplus::Graphics& graphics,
+                               const Gdiplus::RectF& bounds,
+                               const wchar_t* title,
+                               const wchar_t* value,
+                               const wchar_t* detail);
+    static void drawModuleTile(Gdiplus::Graphics& graphics,
+                               const Gdiplus::RectF& bounds,
+                               const wchar_t* title,
+                               const wchar_t* description,
+                               const wchar_t* state);
+    static std::wstring currentThemeLabel();
+};
+
 class HudRenderer final {
 public:
     static void paint(HWND window, const TelemetrySnapshot& telemetry, const std::vector<GpuInfo>& gpus, const std::vector<TemperatureReading>& temperatures) {
@@ -754,31 +778,28 @@ private:
 
     static void drawBackground(Gdiplus::Graphics& g,
                                int width, int height) {
+        if (HudThemeRuntimeBridge::ready()) {
+            HudThemeRuntimeBridge::drawBackdrop(g, width, height);
+            return;
+        }
         Gdiplus::Rect area(0, 0, width, height);
         Gdiplus::LinearGradientBrush gradient(
-            area,
-            color(248, 3, 13, 27),
-            color(248, 1, 5, 14),
+            area, color(248, 3, 13, 27), color(248, 1, 5, 14),
             Gdiplus::LinearGradientModeVertical);
         g.FillRectangle(&gradient, area);
-
-        Gdiplus::SolidBrush glow(color(24, 0, 155, 255));
-        g.FillEllipse(&glow, width / 2 - 210, height / 2 - 210,
-                      420, 420);
     }
 
     static void drawGrid(Gdiplus::Graphics& g,
                          int width, int height) {
+        if (HudThemeRuntimeBridge::ready()) {
+            HudThemeRuntimeBridge::drawGrid(g, width, height);
+            return;
+        }
         Gdiplus::Pen grid(color(24, 48, 174, 218), 1.0f);
         for (int x = 0; x < width; x += 32)
             g.DrawLine(&grid, x, 0, x, height);
         for (int y = 0; y < height; y += 32)
             g.DrawLine(&grid, 0, y, width, y);
-
-        Gdiplus::Pen edge(color(110, 30, 190, 235), 1.4f);
-        g.DrawRectangle(&edge, 8, 8,
-                        std::max(0, width - 17),
-                        std::max(0, height - 17));
     }
 
     static void drawHeader(Gdiplus::Graphics& g, int width) {
@@ -916,9 +937,14 @@ private:
     static void drawCard(Gdiplus::Graphics& g, float x, float y,
                          float w, float h, const wchar_t* title,
                          const wchar_t* value, const wchar_t* detail) {
+        Gdiplus::RectF box(x, y, w, h);
+        if (HudThemeRuntimeBridge::ready()) {
+            HudThemeRuntimeBridge::drawMetricCard(
+                g, box, title, value, detail);
+            return;
+        }
         Gdiplus::SolidBrush fill(color(205, 5, 23, 40));
         Gdiplus::Pen outline(color(145, 30, 145, 190), 1.0f);
-        Gdiplus::RectF box(x, y, w, h);
         g.FillRectangle(&fill, box);
         g.DrawRectangle(&outline, box);
         Gdiplus::Pen accent(color(190, 0, 190, 235), 2.0f);
@@ -949,9 +975,14 @@ private:
                                float w, const wchar_t* title,
                                const wchar_t* description,
                                const wchar_t* state) {
+        Gdiplus::RectF tile(x, y, w, 62);
+        if (HudThemeRuntimeBridge::ready()) {
+            HudThemeRuntimeBridge::drawModuleTile(
+                g, tile, title, description, state);
+            return;
+        }
         Gdiplus::SolidBrush fill(color(190, 4, 20, 35));
         Gdiplus::Pen border(color(115, 25, 115, 155), 1.0f);
-        Gdiplus::RectF tile(x, y, w, 62);
         g.FillRectangle(&fill, tile);
         g.DrawRectangle(&border, tile);
         drawText(g, title, x + 11, y + 9, 11,
@@ -1470,6 +1501,7 @@ public:
         context_.instance = instance;
         config_ = std::make_unique<Config>(configPath());
         context_.config = config_.get();
+        HudThemeRuntimeBridge::initialize(*config_);
 
         Logger::instance().open(logPath());
         Logger::instance().write(LogLevel::Info,
@@ -1662,6 +1694,16 @@ private:
     LRESULT handleMessage(HWND window, UINT message,
                           WPARAM wParam, LPARAM lParam) {
         switch (message) {
+        case WM_KEYDOWN:
+            if ((GetKeyState(VK_CONTROL) & 0x8000) != 0 &&
+                (GetKeyState(VK_MENU) & 0x8000) != 0 &&
+                wParam >= '1' && wParam <= '4') {
+                HudThemeRuntimeBridge::selectTheme(
+                    *config_, static_cast<int>(wParam - '1'));
+                InvalidateRect(window, nullptr, FALSE);
+                return 0;
+            }
+            break;
         case WM_CLOSE:
             context_.shuttingDown = true;
             DestroyWindow(window);
@@ -4426,4 +4468,110 @@ public:
 
 } // namespace jarvis
 // End of BLOCK 019 — Persistent theme selection controller.
+
+
+// ============================================================================
+// BLOCK 020 — Connect the four theme palettes to the live HUD renderer
+namespace jarvis {
+
+namespace {
+HudThemeController& sharedHudThemeController() {
+    static HudThemeController controller;
+    return controller;
+}
+}
+
+void HudThemeRuntimeBridge::initialize(const Config& config) {
+    sharedHudThemeController().initialize(config);
+}
+
+bool HudThemeRuntimeBridge::ready() noexcept {
+    return sharedHudThemeController().initialized();
+}
+
+bool HudThemeRuntimeBridge::selectTheme(const Config& config, int index) {
+    return sharedHudThemeController().selectIndex(config, index, true);
+}
+
+bool HudThemeRuntimeBridge::nextTheme(const Config& config) {
+    return sharedHudThemeController().next(config, true);
+}
+
+bool HudThemeRuntimeBridge::previousTheme(const Config& config) {
+    return sharedHudThemeController().previous(config, true);
+}
+
+void HudThemeRuntimeBridge::drawBackdrop(
+    Gdiplus::Graphics& graphics, int width, int height) {
+    if (width <= 0 || height <= 0) return;
+    const HudThemePalette palette = sharedHudThemeController().palette();
+    const Gdiplus::Rect area(0, 0, width, height);
+    Gdiplus::LinearGradientBrush background(
+        area, palette.desktop.gdiplus(),
+        palette.panelInset.gdiplus(),
+        Gdiplus::LinearGradientModeVertical);
+    graphics.FillRectangle(&background, area);
+
+    const Gdiplus::REAL glowSize =
+        static_cast<Gdiplus::REAL>(std::min(width, height)) * 0.58f;
+    Gdiplus::SolidBrush glow(palette.accentGlow.withAlpha(24).gdiplus());
+    graphics.FillEllipse(&glow,
+        (width - glowSize) * 0.5f,
+        (height - glowSize) * 0.48f,
+        glowSize, glowSize);
+
+    Gdiplus::Pen border(palette.borderBright.withAlpha(170).gdiplus(),
+                        std::max(0.8f, palette.lineThickness));
+    graphics.DrawRectangle(&border, 8, 8,
+        std::max(0, width - 17), std::max(0, height - 17));
+}
+
+void HudThemeRuntimeBridge::drawGrid(
+    Gdiplus::Graphics& graphics, int width, int height) {
+    if (width <= 0 || height <= 0) return;
+    const HudThemePalette palette = sharedHudThemeController().palette();
+    const Gdiplus::REAL spacing =
+        palette.sketchLines ? 40.0f : 32.0f;
+    Gdiplus::Pen grid(palette.grid.withAlpha(
+        palette.sketchLines ? 72 : 42).gdiplus(),
+        palette.sketchLines ? 0.7f : 0.8f);
+    for (Gdiplus::REAL x = 0.0f; x < width; x += spacing)
+        graphics.DrawLine(&grid, x, 0.0f, x, static_cast<float>(height));
+    for (Gdiplus::REAL y = 0.0f; y < height; y += spacing)
+        graphics.DrawLine(&grid, 0.0f, y, static_cast<float>(width), y);
+}
+
+void HudThemeRuntimeBridge::drawMetricCard(
+    Gdiplus::Graphics& graphics, const Gdiplus::RectF& bounds,
+    const wchar_t* title, const wchar_t* value, const wchar_t* detail) {
+    const HudThemePalette palette = sharedHudThemeController().palette();
+    ThemeSurfaceRenderer::drawMetricCard(
+        graphics, bounds, palette, title, value, detail);
+}
+
+void HudThemeRuntimeBridge::drawModuleTile(
+    Gdiplus::Graphics& graphics, const Gdiplus::RectF& bounds,
+    const wchar_t* title, const wchar_t* description,
+    const wchar_t* state) {
+    const HudThemePalette palette = sharedHudThemeController().palette();
+    ThemeSurfaceRenderer::fillPanel(graphics, bounds, palette, false, 7.0f);
+    ThemeSurfaceRenderer::drawText(
+        graphics, title, bounds.X + 11.0f, bounds.Y + 9.0f,
+        11.0f, palette.textPrimary, true);
+    ThemeSurfaceRenderer::drawText(
+        graphics, description, bounds.X + 11.0f, bounds.Y + 29.0f,
+        9.0f, palette.textSecondary);
+    ThemeSurfaceRenderer::drawText(
+        graphics, state, bounds.GetRight() - 76.0f, bounds.Y + 9.0f,
+        8.0f, palette.success);
+}
+
+std::wstring HudThemeRuntimeBridge::currentThemeLabel() {
+    return std::wstring(sharedHudThemeController().selectedName());
+}
+
+} // namespace jarvis
+// End of BLOCK 020 — Four themes are now used by the live HUD surfaces.
+// ============================================================================
+
 // ============================================================================
